@@ -1,0 +1,9 @@
+node_modules/
+.electron-cache/
+.vite/
+out/
+builder-out/
+scripts/.smoke-build/
+coverage/
+*.log
+.npm-cache/

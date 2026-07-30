@@ -1,0 +1,168 @@
+import path from "node:path";
+import { promises as fs } from "node:fs";
+import squirrelStartup from "electron-squirrel-startup";
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, shell } from "electron";
+import { z } from "zod";
+import type { AppSettings, JobSnapshot } from "../shared/contracts";
+import { createRecallSource } from "./services/source";
+import { JobEngine } from "./services/job-engine";
+import { JournalStore } from "./services/journal";
+import { DEFAULT_SETTINGS, SettingsStore } from "./services/settings";
+import { WorkbookService } from "./services/workbook";
+
+if (squirrelStartup) app.quit();
+
+const singleInstance = app.requestSingleInstanceLock();
+if (!singleInstance) app.quit();
+
+let mainWindow: BrowserWindow | null = null;
+let settingsStore: SettingsStore;
+let jobEngine: JobEngine;
+
+const pacingSchema = z.object({ mode: z.enum(["safe", "custom"]), delaySeconds: z.number().int().min(5).max(300) });
+const settingsSchema = z.object({
+  outputDirectory: z.string().max(1024),
+  sheetName: z.string().max(128),
+  testLimit: z.union([z.literal(1), z.literal(2), z.literal(5), z.literal(10)]),
+  pacing: pacingSchema,
+});
+const startSchema = z.object({
+  workbookPath: z.string().min(1).max(1024),
+  sheetName: z.string().min(1).max(128),
+  outputDirectory: z.string().min(1).max(1024),
+  runMode: z.enum(["test", "full"]),
+  testLimit: z.union([z.literal(1), z.literal(2), z.literal(5), z.literal(10)]),
+  pacing: pacingSchema,
+  overwriteExisting: z.boolean(),
+});
+
+function argValue(name: string): string | undefined {
+  const index = process.argv.indexOf(name);
+  if (index >= 0) return process.argv[index + 1];
+  return process.argv.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
+}
+
+const smokeDiagnosticPath = argValue("--launch-smoke-output");
+async function smokeDiagnostic(stage: string, details?: unknown): Promise<void> {
+  if (!smokeDiagnosticPath) return;
+  const line = `${new Date().toISOString()} ${stage}${details === undefined ? "" : ` ${typeof details === "string" ? details : JSON.stringify(details)}`}\r\n`;
+  await fs.mkdir(path.dirname(smokeDiagnosticPath), { recursive: true }).catch(() => undefined);
+  await fs.appendFile(`${smokeDiagnosticPath}.log`, line, "utf8").catch(() => undefined);
+}
+
+void smokeDiagnostic("main-loaded", { argv: process.argv });
+process.on("uncaughtException", (error) => { void smokeDiagnostic("uncaught-exception", error.stack ?? error.message); });
+process.on("unhandledRejection", (error) => { void smokeDiagnostic("unhandled-rejection", error instanceof Error ? error.stack : String(error)); });
+
+function emitSnapshot(snapshot: JobSnapshot): void {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("job:snapshot", snapshot);
+}
+
+function createWindow(): BrowserWindow {
+  const window = new BrowserWindow({
+    title: "NHTSA Recall Assistant",
+    width: 1440,
+    height: 920,
+    minWidth: 1080,
+    minHeight: 720,
+    show: false,
+    backgroundColor: "#070a10",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      devTools: !app.isPackaged,
+    },
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.once("ready-to-show", () => window.show());
+  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) void window.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+  else void window.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
+  return window;
+}
+
+function registerIpc(workbook: WorkbookService): void {
+  ipcMain.handle("app:get-initial-state", async () => ({ settings: await settingsStore.load(), snapshot: jobEngine.snapshot() }));
+  ipcMain.handle("workbook:select", async () => {
+    const result = await dialog.showOpenDialog(mainWindow!, { title: "Select an XLSX workbook", properties: ["openFile"], filters: [{ name: "Excel workbook", extensions: ["xlsx"] }] });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return workbook.inspect(result.filePaths[0]);
+  });
+  ipcMain.handle("workbook:inspect", async (_event, value: unknown) => workbook.inspect(z.string().min(1).max(1024).parse(value)));
+  ipcMain.handle("output:select-directory", async (_event, value: unknown) => {
+    const defaultPath = z.string().max(1024).parse(value);
+    const result = await dialog.showOpenDialog(mainWindow!, { title: "Choose output folder", defaultPath: defaultPath || app.getPath("documents"), properties: ["openDirectory", "createDirectory"] });
+    return result.canceled ? null : result.filePaths[0] ?? null;
+  });
+  ipcMain.handle("settings:save", async (_event, value: unknown) => settingsStore.save(settingsSchema.parse(value) as AppSettings));
+  ipcMain.handle("job:start", async (_event, value: unknown) => jobEngine.start(startSchema.parse(value)));
+  ipcMain.handle("job:pause", async () => jobEngine.pause());
+  ipcMain.handle("job:resume", async () => jobEngine.resume());
+  ipcMain.handle("job:stop-after-current", async () => jobEngine.stopAfterCurrent());
+  ipcMain.handle("job:retry-errors", async () => jobEngine.retryErrors());
+  ipcMain.handle("browser:launch", async () => jobEngine.launchBrowser());
+  ipcMain.handle("output:open", async (_event, value: unknown) => {
+    const kind = z.enum(["output", "folder", "errors"]).parse(value);
+    const snapshot = jobEngine.snapshot();
+    const selectedPath = kind === "output" ? snapshot.outputPath : kind === "errors" ? snapshot.errorReportPath : snapshot.outputDirectory;
+    if (!selectedPath) return { ok: false, message: "No output is available yet." };
+    const error = await shell.openPath(selectedPath);
+    return error ? { ok: false, message: error } : { ok: true };
+  });
+}
+
+app.on("second-instance", () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+
+app.whenReady().then(async () => {
+  await smokeDiagnostic("app-ready");
+  const userData = app.getPath("userData");
+  await smokeDiagnostic("user-data", userData);
+  settingsStore = new SettingsStore(userData);
+  const workbook = new WorkbookService();
+  const source = createRecallSource("nhtsa-visible-browser", path.join(userData, "browser-profile"), path.join(userData, "diagnostics"));
+  jobEngine = new JobEngine({
+    workbook,
+    journals: new JournalStore(userData),
+    source,
+    diagnosticsPath: path.join(userData, "diagnostics"),
+    emit: emitSnapshot,
+    alert: (message) => {
+      shell.beep();
+      if (Notification.isSupported()) new Notification({ title: "NHTSA Recall Assistant needs attention", body: message }).show();
+    },
+    isOnline: () => net.isOnline(),
+  });
+  await jobEngine.initialize();
+  await smokeDiagnostic("engine-initialized");
+  registerIpc(workbook);
+  await smokeDiagnostic("ipc-registered");
+  mainWindow = createWindow();
+  await smokeDiagnostic("window-created");
+  mainWindow.webContents.on("did-fail-load", (_event, code, description, url) => { void smokeDiagnostic("did-fail-load", { code, description, url }); });
+  mainWindow.webContents.on("render-process-gone", (_event, details) => { void smokeDiagnostic("render-process-gone", details); });
+  const smokeOutput = argValue("--launch-smoke-output");
+  if (smokeOutput) {
+    mainWindow.webContents.once("did-finish-load", async () => {
+      await smokeDiagnostic("did-finish-load");
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const image = await mainWindow!.webContents.capturePage();
+      await fs.mkdir(path.dirname(smokeOutput), { recursive: true });
+      await fs.writeFile(smokeOutput, image.toPNG());
+      await fs.writeFile(`${smokeOutput}.json`, JSON.stringify({ launched: true, title: mainWindow!.getTitle(), capturedAt: new Date().toISOString() }, null, 2));
+      app.quit();
+    });
+  }
+}).catch(async (error) => {
+  await smokeDiagnostic("ready-handler-failed", error instanceof Error ? error.stack : String(error));
+  app.quit();
+});
+
+app.on("window-all-closed", () => app.quit());

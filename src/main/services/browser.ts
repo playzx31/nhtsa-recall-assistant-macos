@@ -1,0 +1,301 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { chromium, type BrowserContext, type Locator, type Page } from "playwright-core";
+import type { RecallCard, RecallResult, WorkflowState } from "../../shared/contracts";
+import { classifyRecallCards } from "../../shared/recalls";
+import { isConfirmedZeroResultText, LookupSafetyError, verifyLookupEvidence } from "../../shared/lookup-safety";
+
+const NHTSA_RECALL_URL = "https://www.nhtsa.gov/recalls";
+
+export type AttentionKind = "captcha" | "layout" | "blocked";
+
+export class AttentionRequiredError extends Error {
+  constructor(message: string, readonly kind: AttentionKind) { super(message); }
+}
+
+export class TransientLookupError extends Error {
+  constructor(message: string, readonly statusCode?: number) { super(message); }
+}
+
+export interface LookupCallbacks {
+  state(state: WorkflowState): void;
+}
+
+export interface RecallSourceAdapter {
+  launch(): Promise<void>;
+  disconnect(): Promise<void>;
+  lookup(vin: string, callbacks: LookupCallbacks): Promise<RecallResult>;
+  screenshot(filePath: string): Promise<void>;
+  bringToFront(): Promise<void>;
+}
+
+interface PageExtraction {
+  bodyText: string;
+  displayedVins: string[];
+  cards: RecallCard[];
+  zeroCandidateTexts: string[];
+}
+
+function possibleBrowserPaths(): string[] {
+  const local = process.env.LOCALAPPDATA ?? "";
+  return [
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    path.join(local, "Microsoft", "Edge", "Application", "msedge.exe"),
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    path.join(local, "Google", "Chrome", "Application", "chrome.exe"),
+  ];
+}
+
+export async function findInstalledBrowser(): Promise<string> {
+  for (const candidate of possibleBrowserPaths()) {
+    if (candidate && await fs.access(candidate).then(() => true).catch(() => false)) return candidate;
+  }
+  throw new Error("Microsoft Edge or Google Chrome is required. Install one, then choose Launch/Reconnect Browser.");
+}
+
+export class NhtsaBrowserAdapter implements RecallSourceAdapter {
+  private context: BrowserContext | null = null;
+  private page: Page | null = null;
+  private lastVin = "";
+  private latestSiteFailureStatus: number | undefined;
+
+  constructor(
+    private readonly profilePath: string,
+    private readonly diagnosticsPath: string,
+  ) {}
+
+  async launch(): Promise<void> {
+    if (this.context && this.page && !this.page.isClosed()) {
+      await this.page.bringToFront();
+      return;
+    }
+    await fs.mkdir(this.profilePath, { recursive: true });
+    await fs.mkdir(this.diagnosticsPath, { recursive: true });
+    const executablePath = await findInstalledBrowser();
+    this.context = await chromium.launchPersistentContext(this.profilePath, {
+      executablePath,
+      headless: false,
+      viewport: null,
+      args: ["--start-maximized", "--disable-features=msEdgeSidebarV2"],
+      ignoreHTTPSErrors: false,
+    });
+    this.context.on("response", (response) => {
+      const status = response.status();
+      if (response.url().includes("nhtsa.gov") && (status === 403 || status === 429 || status >= 500)) this.latestSiteFailureStatus = status;
+    });
+    this.page = this.context.pages()[0] ?? await this.context.newPage();
+    await this.page.goto(NHTSA_RECALL_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await this.page.bringToFront();
+  }
+
+  async disconnect(): Promise<void> {
+    await this.context?.close().catch(() => undefined);
+    this.context = null;
+    this.page = null;
+  }
+
+  async bringToFront(): Promise<void> { await this.requirePage().bringToFront(); }
+
+  async screenshot(filePath: string): Promise<void> {
+    const page = this.requirePage();
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await page.screenshot({ path: filePath, fullPage: true }).catch(async () => {
+      await page.screenshot({ path: filePath, fullPage: false });
+    });
+  }
+
+  async lookup(vin: string, callbacks: LookupCallbacks): Promise<RecallResult> {
+    await this.launch();
+    const page = this.requirePage();
+    this.latestSiteFailureStatus = undefined;
+    if (this.lastVin === vin) await page.goto(NHTSA_RECALL_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await this.assertNoChallenge(page);
+    callbacks.state("Searching");
+    const input = await this.findVinInput(page);
+    await input.click();
+    await input.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+    await input.press("Backspace");
+    await input.fill(vin);
+    const actualValue = (await input.inputValue()).trim().toUpperCase();
+    if (actualValue !== vin) throw new AttentionRequiredError("The NHTSA VIN field did not retain the intended VIN. Automation paused.", "layout");
+    await this.verifyCounterWhenPresent(page);
+    const previousFingerprint = await this.resultFingerprint(page);
+    await this.installMutationCounter(page);
+    const searchButton = await this.findSearchButton(page, input);
+    await searchButton.click();
+    callbacks.state("Waiting for result");
+    const freshness = await this.waitForResultMutation(page, previousFingerprint);
+    await this.assertNoChallenge(page);
+    if (this.latestSiteFailureStatus) {
+      const status = this.latestSiteFailureStatus;
+      if (status === 403 || status === 429) throw new AttentionRequiredError(`NHTSA returned HTTP ${status}. The run is paused and will not bypass rate control.`, "blocked");
+      throw new TransientLookupError(`NHTSA returned HTTP ${status}.`, status);
+    }
+    callbacks.state("Verifying result VIN");
+    const extraction = await this.extractPage(page);
+    const zeroConfirmed = extraction.zeroCandidateTexts.some(isConfirmedZeroResultText);
+    try {
+      verifyLookupEvidence({
+        expectedVin: vin,
+        displayedVins: extraction.displayedVins,
+        previousFingerprint,
+        currentFingerprint: freshness.fingerprint,
+        domMutated: freshness.mutations > 0,
+        cardCount: extraction.cards.length,
+        zeroConfirmed,
+      });
+    } catch (error) {
+      if (error instanceof LookupSafetyError) throw new AttentionRequiredError(error.message, "layout");
+      throw error;
+    }
+    callbacks.state("Extracting");
+    callbacks.state("Classifying");
+    this.lastVin = vin;
+    const result = classifyRecallCards(vin, extraction.cards);
+    if (result.clear && !zeroConfirmed) {
+      throw new AttentionRequiredError("A blank result was not accepted as clear because NHTSA did not confirm zero unrepaired recalls.", "layout");
+    }
+    return result;
+  }
+
+  private requirePage(): Page {
+    if (!this.page || this.page.isClosed()) throw new Error("The dedicated browser is not connected.");
+    return this.page;
+  }
+
+  private async findVinInput(page: Page): Promise<Locator> {
+    const candidates = [
+      page.getByRole("textbox", { name: /vin/i }),
+      page.locator('input[name*="vin" i]'),
+      page.locator('input[id*="vin" i]'),
+      page.locator('input[placeholder*="vin" i]'),
+    ];
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      for (const candidate of candidates) {
+        if (await candidate.count() > 0 && await candidate.first().isVisible().catch(() => false)) return candidate.first();
+      }
+      await page.waitForTimeout(250);
+    }
+    const vinTab = page.getByRole("tab", { name: /vin/i }).or(page.getByRole("button", { name: /^vin$/i })).first();
+    if (await vinTab.isVisible().catch(() => false)) {
+      await vinTab.click();
+      for (const candidate of candidates) {
+        if (await candidate.count() > 0 && await candidate.first().isVisible().catch(() => false)) return candidate.first();
+      }
+    }
+    throw new AttentionRequiredError("The NHTSA VIN lookup field could not be found. The page may have changed.", "layout");
+  }
+
+  private async findSearchButton(page: Page, input: Locator): Promise<Locator> {
+    const form = input.locator("xpath=ancestor::form[1]");
+    if (await form.count()) {
+      const formButton = form.getByRole("button", { name: /search/i });
+      if (await formButton.count() && await formButton.first().isVisible()) return formButton.first();
+    }
+    const button = page.getByRole("button", { name: /^search$/i });
+    for (let index = 0; index < await button.count(); index += 1) {
+      if (await button.nth(index).isVisible()) return button.nth(index);
+    }
+    throw new AttentionRequiredError("The blue NHTSA Search button could not be found. The page may have changed.", "layout");
+  }
+
+  private async verifyCounterWhenPresent(page: Page): Promise<void> {
+    const counter = page.getByText(/VIN Lookup:\s*17\s*\/\s*17/i);
+    if (await counter.count() > 0) {
+      await counter.first().waitFor({ state: "visible", timeout: 5_000 });
+      return;
+    }
+    const body = await page.locator("body").innerText();
+    if (/VIN Lookup:\s*\d+\s*\/\s*17/i.test(body)) {
+      throw new AttentionRequiredError("NHTSA did not report VIN Lookup: 17/17 after entry. Nothing was searched.", "layout");
+    }
+  }
+
+  private async installMutationCounter(page: Page): Promise<void> {
+    await page.evaluate(() => {
+      const holder = window as unknown as { __nhtsaRecallAssistantObserver?: MutationObserver; __nhtsaRecallAssistantMutations?: number };
+      holder.__nhtsaRecallAssistantObserver?.disconnect();
+      holder.__nhtsaRecallAssistantMutations = 0;
+      holder.__nhtsaRecallAssistantObserver = new MutationObserver(() => { holder.__nhtsaRecallAssistantMutations = (holder.__nhtsaRecallAssistantMutations ?? 0) + 1; });
+      holder.__nhtsaRecallAssistantObserver.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
+    });
+  }
+
+  private async waitForResultMutation(page: Page, previousFingerprint: string): Promise<{ fingerprint: string; mutations: number }> {
+    try {
+      await page.waitForFunction((previous) => {
+        const holder = window as unknown as { __nhtsaRecallAssistantMutations?: number };
+        const text = document.body.innerText.replace(/\s+/g, " ");
+        const hasResult = /(?:Unrepaired Recalls associated with this VIN|Manufacturer Recall Number)/i.test(text);
+        const fingerprint = text.match(/\d+\s+Unrepaired Recalls associated with this VIN[\s\S]*/i)?.[0]?.slice(0, 4000) ?? "";
+        return (holder.__nhtsaRecallAssistantMutations ?? 0) > 0 && hasResult && fingerprint !== previous;
+      }, previousFingerprint, { timeout: 60_000, polling: 250 });
+      await page.waitForTimeout(700);
+      return page.evaluate(() => {
+        const holder = window as unknown as { __nhtsaRecallAssistantMutations?: number };
+        const text = document.body.innerText.replace(/\s+/g, " ");
+        return {
+          fingerprint: text.match(/\d+\s+Unrepaired Recalls associated with this VIN[\s\S]*/i)?.[0]?.slice(0, 4000) ?? "",
+          mutations: holder.__nhtsaRecallAssistantMutations ?? 0,
+        };
+      });
+    } catch {
+      await this.assertNoChallenge(page);
+      throw new TransientLookupError("Timed out waiting for a new NHTSA result. The prior page was not reused.");
+    }
+  }
+
+  private async resultFingerprint(page: Page): Promise<string> {
+    return page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").match(/\d+\s+Unrepaired Recalls associated with this VIN[\s\S]*/i)?.[0]?.slice(0, 4000) ?? "");
+  }
+
+  private async assertNoChallenge(page: Page): Promise<void> {
+    const challengeFrame = page.frames().some((frame) => /recaptcha|hcaptcha|challenge/i.test(frame.url()));
+    const body = await page.locator("body").innerText().catch(() => "");
+    if (challengeFrame || /(?:verify (?:you are|that you're) human|i'm not a robot|unusual traffic|security challenge)/i.test(body)) {
+      await page.bringToFront();
+      throw new AttentionRequiredError("Human verification is required in the dedicated browser. Complete it there, then choose Resume.", "captcha");
+    }
+  }
+
+  private async extractPage(page: Page): Promise<PageExtraction> {
+    return page.evaluate(() => {
+      const clean = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
+      const all = [...document.querySelectorAll("h1,h2,h3,h4,h5,h6,dt,dd,div,span,p,strong,b,label")];
+      const exactLabel = (element: Element, text: string) => clean(element.textContent).replace(/:$/, "").toLowerCase() === text.toLowerCase();
+      const valueForLabel = (label: Element): string => {
+        const next = label.nextElementSibling;
+        if (next && clean(next.textContent)) return clean(next.textContent);
+        const parent = label.parentElement;
+        if (!parent) return "";
+        const full = clean(parent.textContent);
+        return clean(full.replace(new RegExp(`^${clean(label.textContent).replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")}\\s*:?\\s*`, "i"), ""));
+      };
+      const cards = all.filter((element) => exactLabel(element, "Manufacturer Recall Number")).map((numberLabel) => {
+        let card: Element | null = numberLabel.parentElement;
+        while (card && !/Recall Status/i.test(clean(card.textContent))) card = card.parentElement;
+        if (!card) return null;
+        const number = valueForLabel(numberLabel);
+        const statusLabel = [...card.querySelectorAll("h1,h2,h3,h4,h5,h6,dt,dd,div,span,p,strong,b,label")]
+          .find((element) => exactLabel(element, "Recall Status"));
+        const status = statusLabel ? valueForLabel(statusLabel) : "";
+        if (!number || !status) return null;
+        return { manufacturerRecallNumber: number, recallStatus: status };
+      }).filter((card): card is { manufacturerRecallNumber: string; recallStatus: string } => Boolean(card));
+      const bodyText = document.body.innerText;
+      const displayedVins = [...new Set((bodyText.toUpperCase().match(/\b[A-HJ-NPR-Z0-9]{17}\b/g) ?? []))];
+      const zeroCandidateTexts = [...document.querySelectorAll("main *, #main-content *, [role=main] *")]
+        .map((element) => clean(element.textContent))
+        .filter((text) => text.length > 0 && text.length < 100 && /^0\s*Unrepaired Recalls\s*associated with this VIN\.?$/i.test(text));
+      return {
+        bodyText,
+        displayedVins,
+        cards,
+        zeroCandidateTexts,
+      };
+    });
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "vin": "2FMPK4G93HBC32473",
+  "zeroConfirmed": false,
+  "cards": [
+    { "manufacturerRecallNumber": "24S55", "recallStatus": "Recall Incomplete" }
+  ],
+  "expected": { "openRecalls": ["24S55"], "advanceNotices": [], "clear": false }
+}

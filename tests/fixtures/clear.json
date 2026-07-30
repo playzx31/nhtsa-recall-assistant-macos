@@ -1,0 +1,6 @@
+{
+  "vin": "2FMPK4G93HBC32473",
+  "zeroConfirmed": true,
+  "cards": [],
+  "expected": { "openRecalls": [], "advanceNotices": [], "clear": true }
+}
