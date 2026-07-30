@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JobSnapshot, RecallResult, StartJobRequest, WorkbookInspection } from "../src/shared/contracts";
 import { AttentionRequiredError, TransientLookupError, type RecallSourceAdapter } from "../src/main/services/browser";
 import { JobEngine } from "../src/main/services/job-engine";
-import { JournalStore, type JobJournal, type JobRecord } from "../src/main/services/journal";
+import { JournalStore, type CompletedRow, type JobJournal, type JobRecord } from "../src/main/services/journal";
 import type { WorkbookService } from "../src/main/services/workbook";
 
 const vin1 = "2FMPK4G93HBC32473";
@@ -15,11 +15,15 @@ async function tempDir(): Promise<string> { const value = await fs.mkdtemp(path.
 afterEach(async () => { await Promise.all(tempDirectories.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true }))); });
 
 class FakeWorkbook {
-  constructor(private readonly root: string, private readonly jobRecords: JobRecord[]) {}
+  constructor(
+    private readonly root: string,
+    private readonly jobRecords: JobRecord[],
+    private readonly onWrite: (completed: CompletedRow[]) => Promise<void> = async () => undefined,
+  ) {}
   async inspect(): Promise<WorkbookInspection> { return { path: path.join(this.root, "input.xlsx"), fileName: "input.xlsx", sheets: [{ name: "Inventory", mapping: { vin: 2, recalls: 6, advanceNotice: 7 }, headerLabels: {}, dataRows: this.jobRecords.length, validVins: this.jobRecords.length, invalidVins: 0, existingRecallCells: 0 }] }; }
   async records(): Promise<JobRecord[]> { return this.jobRecords; }
   async createOutput(): Promise<{ outputPath: string; errorReportPath: string }> { return { outputPath: path.join(this.root, "output.xlsx"), errorReportPath: path.join(this.root, "errors.csv") }; }
-  async writeVerifiedResults(): Promise<void> {}
+  async writeVerifiedResults(_outputPath: string, _sheetName: string, completed: CompletedRow[]): Promise<void> { await this.onWrite(completed); }
   async recoverAtomic(): Promise<void> {}
 }
 
@@ -86,6 +90,20 @@ describe("job engine reliability", () => {
     expect(done.counts.errors).toBe(0);
   });
 
+  it("does not mark a VIN completed when the atomic workbook save fails", async () => {
+    const root = await tempDir();
+    const store = new JournalStore(root);
+    const source = new FakeSource(async (vin) => clear(vin));
+    const workbook = new FakeWorkbook(root, [{ row: 2, vin: vin1, rawVin: vin1 }], async () => { throw new Error("Workbook save failed"); });
+    const engine = new JobEngine({ workbook: workbook as unknown as WorkbookService, journals: store, source, diagnosticsPath: root, emit: () => undefined, alert: () => undefined, isOnline: () => true, delay: async () => undefined });
+    await engine.initialize();
+    await engine.start({ ...request, outputDirectory: root });
+    const stopped = await until(engine, (snapshot) => snapshot.status === "needs-attention");
+    expect(stopped.counts.processed).toBe(0);
+    expect(stopped.counts.errors).toBe(1);
+    expect((await store.active())?.completed).toHaveLength(0);
+  });
+
   it("resumes an interrupted journal at the first unfinished row", async () => {
     const root = await tempDir();
     const store = new JournalStore(root);
@@ -94,7 +112,8 @@ describe("job engine reliability", () => {
       version: 1, id: "resume-job", status: "running", createdAt: now, updatedAt: now,
       request: { ...request, outputDirectory: root }, originalPath: path.join(root, "input.xlsx"), outputPath: path.join(root, "output.xlsx"), errorReportPath: path.join(root, "errors.csv"),
       records: [{ row: 2, vin: vin1, rawVin: vin1 }, { row: 3, vin: vin2, rawVin: vin2 }],
-      completed: [{ row: 2, vin: vin1, completedAt: now, result: clear(vin1) }], errors: [], logs: [],
+      completed: [{ row: 2, vin: vin1, completedAt: now, result: clear(vin1) }],
+      errors: [{ row: 2, vin: vin1, reason: "Old save bookkeeping error", attempts: 1, timestamp: now, transient: false }], logs: [],
     };
     await store.save(journal);
     const source = new FakeSource(async (vin) => clear(vin));
@@ -106,5 +125,6 @@ describe("job engine reliability", () => {
     const done = await until(engine, (snapshot) => snapshot.status === "completed");
     expect(source.calls).toEqual([vin2]);
     expect(done.counts.processed).toBe(2);
+    expect(done.counts.errors).toBe(0);
   });
 });

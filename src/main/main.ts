@@ -60,7 +60,7 @@ function emitSnapshot(snapshot: JobSnapshot): void {
 
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
-    title: "NHTSA Recall Assistant",
+    title: `NHTSA Recall Assistant v${app.getVersion()}`,
     width: 1440,
     height: 920,
     minWidth: 1080,
@@ -85,7 +85,7 @@ function createWindow(): BrowserWindow {
 }
 
 function registerIpc(workbook: WorkbookService): void {
-  ipcMain.handle("app:get-initial-state", async () => ({ settings: await settingsStore.load(), snapshot: jobEngine.snapshot() }));
+  ipcMain.handle("app:get-initial-state", async () => ({ version: app.getVersion(), settings: await settingsStore.load(), snapshot: jobEngine.snapshot() }));
   ipcMain.handle("workbook:select", async () => {
     const result = await dialog.showOpenDialog(mainWindow!, { title: "Select an XLSX workbook", properties: ["openFile"], filters: [{ name: "Excel workbook", extensions: ["xlsx"] }] });
     if (result.canceled || !result.filePaths[0]) return null;

@@ -131,11 +131,15 @@ export class WorkbookService {
       if (expectedVin !== item.vin) throw new Error(`Workbook row ${item.row} no longer contains the expected VIN. Save paused.`);
       const recallsCell = sheet.getCell(item.row, mapping.recalls);
       const advanceCell = sheet.getCell(item.row, mapping.advanceNotice);
-      if (!overwriteExisting && (hasValue(recallsCell) || hasValue(advanceCell))) {
+      const expectedRecalls = joinedRecallNumbers(item.result.openRecalls);
+      const expectedAdvance = joinedRecallNumbers(item.result.advanceNotices);
+      const alreadyMatchesVerifiedResult = headerText(recallsCell.value) === expectedRecalls
+        && headerText(advanceCell.value) === expectedAdvance;
+      if (!overwriteExisting && (hasValue(recallsCell) || hasValue(advanceCell)) && !alreadyMatchesVerifiedResult) {
         throw new Error(`Row ${item.row} contains existing recall data and overwrite permission was not granted.`);
       }
-      this.assignPreservingStyle(recallsCell, joinedRecallNumbers(item.result.openRecalls));
-      this.assignPreservingStyle(advanceCell, joinedRecallNumbers(item.result.advanceNotices));
+      this.assignPreservingStyle(recallsCell, expectedRecalls);
+      this.assignPreservingStyle(advanceCell, expectedAdvance);
     }
     const temp = `${outputPath}.writing`;
     const backup = `${outputPath}.backup`;

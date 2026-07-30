@@ -34,13 +34,15 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>({ outputDirectory: "", sheetName: "", testLimit: 1, pacing: { mode: "safe", delaySeconds: 15 } });
   const [snapshot, setSnapshot] = useState<JobSnapshot>(EMPTY_SNAPSHOT);
   const [inspection, setInspection] = useState<WorkbookInspection | null>(null);
+  const [version, setVersion] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [overwriteExisting, setOverwriteExisting] = useState(false);
 
   useEffect(() => {
     const unsubscribe = window.recallAssistant.onSnapshot(setSnapshot);
-    void window.recallAssistant.getInitialState().then(({ settings: loaded, snapshot: initial }) => {
+    void window.recallAssistant.getInitialState().then(({ version: loadedVersion, settings: loaded, snapshot: initial }) => {
+      setVersion(loadedVersion);
       setSettings(loaded);
       setSnapshot(initial);
     }).catch((error) => setMessage(String(error)));
@@ -117,7 +119,7 @@ export function App() {
       <header className="app-header">
         <div className="brand">
           <div className="brand-mark"><SearchCheck size={22} /></div>
-          <div><strong>NHTSA Recall Assistant</strong><span>Verified VIN workflow</span></div>
+          <div><strong>NHTSA Recall Assistant {version && <span className="version-badge">v{version}</span>}</strong><span>Verified VIN workflow</span></div>
         </div>
         <div className="header-state">
           <span className={`status-light ${running ? "active" : snapshot.status === "completed" ? "complete" : ""}`} />

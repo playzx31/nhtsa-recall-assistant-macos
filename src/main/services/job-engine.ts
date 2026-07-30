@@ -165,6 +165,9 @@ export class JobEngine {
     try {
       await this.options.workbook.recoverAtomic(this.journal.outputPath);
       await this.options.workbook.writeVerifiedResults(this.journal.outputPath, this.journal.request.sheetName, this.journal.completed, this.journal.request.overwriteExisting);
+      const completedRows = new Set(this.journal.completed.map((item) => item.row));
+      this.journal.errors = this.journal.errors.filter((error) => !completedRows.has(error.row));
+      await this.writeErrorReport();
     } catch (error) {
       await this.requireAttention(`The output workbook could not be prepared for resume: ${this.message(error)}`);
       throw error;
@@ -296,11 +299,12 @@ export class JobEngine {
     this.workflowState = "Saving";
     this.emit();
     const completedAt = new Date().toISOString();
-    this.journal.completed = this.journal.completed.filter((item) => item.row !== record.row);
-    this.journal.completed.push({ row: record.row, vin: record.vin, result, completedAt });
+    const completed = this.journal.completed.filter((item) => item.row !== record.row);
+    completed.push({ row: record.row, vin: record.vin, result, completedAt });
+    await this.options.workbook.writeVerifiedResults(this.journal.outputPath, this.journal.request.sheetName, completed, this.journal.request.overwriteExisting);
+    this.journal.completed = completed;
     this.journal.errors = this.journal.errors.filter((error) => error.row !== record.row);
     await this.options.journals.save(this.journal);
-    await this.options.workbook.writeVerifiedResults(this.journal.outputPath, this.journal.request.sheetName, this.journal.completed, this.journal.request.overwriteExisting);
     await this.writeErrorReport();
     this.workflowState = result.clear ? "Clear" : "Completed";
     this.lastVerifiedResult = result.clear

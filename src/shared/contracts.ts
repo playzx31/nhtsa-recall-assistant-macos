@@ -123,8 +123,14 @@ export interface JobSnapshot {
   canResumeInterrupted: boolean;
 }
 
+export interface AppInitialState {
+  version: string;
+  settings: AppSettings;
+  snapshot: JobSnapshot;
+}
+
 export interface RendererApi {
-  getInitialState(): Promise<{ settings: AppSettings; snapshot: JobSnapshot }>;
+  getInitialState(): Promise<AppInitialState>;
   selectWorkbook(): Promise<WorkbookInspection | null>;
   inspectWorkbook(path: string): Promise<WorkbookInspection>;
   selectOutputDirectory(defaultPath: string): Promise<string | null>;

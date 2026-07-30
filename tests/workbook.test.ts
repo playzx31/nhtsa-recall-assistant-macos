@@ -25,6 +25,7 @@ async function makeWorkbook(directory: string, existing = false): Promise<string
   sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
   sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF25314D" } };
   sheet.addRow({ location: "North", vin: "2FMPK4G93HBC32473", unit: "U-12", model: "Edge", recalls: existing ? "OLD1" : "", advance: "" });
+  sheet.addRow({ location: "North", vin: "2FMPK4G95HBC32474", unit: "U-13", model: "Edge", recalls: "", advance: "" });
   sheet.getCell("E2").value = { formula: "2020+1", result: 2021 };
   sheet.getCell("F2").fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFF00" } };
   await workbook.xlsx.writeFile(file);
@@ -62,6 +63,30 @@ describe("workbook safety", () => {
     const service = new WorkbookService();
     const { outputPath } = await service.createOutput(original, directory);
     await expect(service.writeVerifiedResults(outputPath, "Inventory", [{ row: 2, vin: "2FMPK4G93HBC32473", completedAt: new Date().toISOString(), result: { vin: "2FMPK4G93HBC32473", openRecalls: ["NEW1"], advanceNotices: [], clear: false } }], false)).rejects.toThrow(/overwrite permission/);
+  });
+
+  it("accepts its own prior verified cells while saving the next spreadsheet row", async () => {
+    const directory = await tempDir();
+    const original = await makeWorkbook(directory);
+    const service = new WorkbookService();
+    const { outputPath } = await service.createOutput(original, directory);
+    const first = {
+      row: 2, vin: "2FMPK4G93HBC32473", completedAt: new Date().toISOString(),
+      result: { vin: "2FMPK4G93HBC32473", openRecalls: [], advanceNotices: ["25S87"], clear: false },
+    };
+    const second = {
+      row: 3, vin: "2FMPK4G95HBC32474", completedAt: new Date().toISOString(),
+      result: { vin: "2FMPK4G95HBC32474", openRecalls: ["24S55"], advanceNotices: [], clear: false },
+    };
+    await service.writeVerifiedResults(outputPath, "Inventory", [first], false);
+    await service.writeVerifiedResults(outputPath, "Inventory", [first, second], false);
+    const saved = new ExcelJS.Workbook();
+    await saved.xlsx.readFile(outputPath);
+    const sheet = saved.getWorksheet("Inventory")!;
+    expect(sheet.getCell("F2").value).toBe("");
+    expect(sheet.getCell("G2").value).toBe("25S87");
+    expect(sheet.getCell("F3").value).toBe("24S55");
+    expect(sheet.getCell("G3").value).toBe("");
   });
 
   it("recovers the prior atomic copy after an interrupted replacement", async () => {

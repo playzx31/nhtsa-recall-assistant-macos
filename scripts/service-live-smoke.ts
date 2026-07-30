@@ -4,7 +4,7 @@ import ExcelJS from "exceljs";
 import { NhtsaBrowserAdapter } from "../src/main/services/browser";
 import { WorkbookService } from "../src/main/services/workbook";
 
-const root = path.resolve(process.cwd(), "..", "service-live-smoke-v102");
+const root = path.resolve(process.cwd(), "..", "service-live-smoke-v103");
 const vins = ["2FMPK4G93HBC32473", "2FMPK4G95HBC32474"];
 
 async function main() {
@@ -34,20 +34,18 @@ async function main() {
   const states: string[] = [];
   try {
     const results = [];
+    const completed = [];
     for (let index = 0; index < vins.length; index += 1) {
       const vin = vins[index];
       const result = await adapter.lookup(vin, { state: (state) => { states.push(`${vin}: ${state}`); console.log(`${vin}: ${state}`); } });
       console.log(`Extracted ${JSON.stringify(result)}`);
       results.push(result);
+      completed.push({ row: index + 2, vin, result, completedAt: new Date().toISOString() });
+      await workbookService.writeVerifiedResults(outputPath, "Inventory", completed, false);
+      console.log(`Workbook row ${index + 2} saved`);
       if (index < vins.length - 1) await new Promise((resolve) => setTimeout(resolve, 15_000));
     }
-    await workbookService.writeVerifiedResults(outputPath, "Inventory", results.map((result, index) => ({
-      row: index + 2,
-      vin: vins[index],
-      result,
-      completedAt: new Date().toISOString(),
-    })), false);
-    console.log("Workbook saved");
+    console.log("Workbook saved sequentially");
     const saved = new ExcelJS.Workbook();
     await saved.xlsx.readFile(outputPath);
     const savedSheet = saved.getWorksheet("Inventory")!;
