@@ -57,6 +57,17 @@ describe("Ford Advance Notice classification", () => {
 });
 
 describe("Ford category and page-boundary safety", () => {
+  it("classifies every safety card independently and preserves website order", () => {
+    const result = classifyFordCampaignCards("VIN", [
+      { category: "safety", campaignValue: "26S28/26V237", availabilityText: "Schedule service now." },
+      { category: "safety", campaignValue: "25S87/25V544", availabilityText: "Recall service not available right now." },
+      { category: "safety", campaignValue: "24S55/24V444", availabilityText: "Repair service is available." },
+      { category: "safety", campaignValue: "26S28/26V237", availabilityText: "Schedule service now." },
+    ]);
+    expect(result.openRecalls).toEqual(["26S28", "24S55"]);
+    expect(result.advanceNotices).toEqual(["25S87"]);
+  });
+
   it("keeps safety, Advance Notice, and CSP collections isolated", () => {
     const result = classifyFordCampaignCards("1FTFX1EF7HKE23408", [
       { category: "safety", campaignValue: "26S28/26V237", availabilityText: "Schedule your free recall service with a dealer." },

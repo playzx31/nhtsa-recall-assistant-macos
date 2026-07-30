@@ -358,8 +358,8 @@ export class JobEngine {
     this.attentionMessage = message;
     if (this.currentRecord) this.journal.attentionRow = this.currentRecord.row;
     this.addLog("warning", message);
-    await this.options.journals.save(this.journal);
     this.options.alert(message);
+    await this.options.journals.save(this.journal);
     this.emit();
   }
 

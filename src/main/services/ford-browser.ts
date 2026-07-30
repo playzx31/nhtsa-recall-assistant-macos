@@ -253,13 +253,18 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
       if (!section) continue;
       recognizedListCount += 1;
       const cardCount = await list.locator('[role="tab"]').count();
-      callbacks.log?.(`Found ${cardCount} ${section === "safety" ? "Safety and Environmental Recall" : "Customer Satisfaction Program"} card${cardCount === 1 ? "" : "s"}.`);
+      const sectionLabel = section === "safety" ? "Safety and Environmental Recall" : "Customer Satisfaction Program";
+      callbacks.log?.(`Found ${cardCount} ${sectionLabel} card${cardCount === 1 ? "" : "s"}.`);
+      const panelIds = await list.locator('[role="tab"]').evaluateAll((elements) => elements.map((element) => element.getAttribute("aria-controls") ?? ""));
+      if (panelIds.length !== cardCount || panelIds.some((value) => !/^[A-Za-z0-9_-]+$/.test(value)) || new Set(panelIds).size !== cardCount) {
+        throw new AttentionRequiredError(`Ford's ${sectionLabel} cards do not have unique, recognizable details-panel references. Nothing was saved.`, "layout");
+      }
+      const collectedBeforeSection = cards.length;
       for (let cardIndex = 0; cardIndex < cardCount; cardIndex += 1) {
-        const currentCards = list.locator('[role="tab"]');
-        if (cardIndex >= await currentCards.count()) throw new TransientLookupError("Ford changed the campaign card list while it was being processed.");
-        const card = currentCards.nth(cardIndex);
-        const controls = await card.getAttribute("aria-controls");
-        if (!controls) throw new AttentionRequiredError("A Ford campaign card is missing its details-panel reference.", "layout");
+        const controls = panelIds[cardIndex];
+        const card = list.locator(`[role="tab"][aria-controls="${controls}"]`);
+        if (await card.count() !== 1) throw new TransientLookupError("Ford changed the campaign card list while it was being processed.");
+        callbacks.log?.(`Selecting ${sectionLabel} card ${cardIndex + 1} of ${cardCount}.`);
         await card.scrollIntoViewIfNeeded();
         await card.click();
         const details = await this.waitForSelectedPanel(page, card, controls);
@@ -269,6 +274,10 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
         cards.push({ category: section, campaignValue: details.campaignValue, availabilityText: details.availabilityText, title: details.title });
         callbacks.log?.(`${section === "safety" ? "Safety campaign" : "CSP"} collected: ${details.title || "selected card"} → ${details.campaignValue.split("/", 1)[0].trim().toUpperCase()}`);
       }
+      if (cards.length - collectedBeforeSection !== cardCount) {
+        throw new TransientLookupError(`Ford reported ${cardCount} ${sectionLabel} cards, but not every selected card produced one verified Campaign value.`);
+      }
+      callbacks.log?.(`Verified all ${cardCount} ${sectionLabel} card${cardCount === 1 ? "" : "s"}.`);
     }
     if (recognizedListCount === 0) callbacks.log?.("No selectable Ford safety or Customer Satisfaction campaign cards were found.");
     return cards;
