@@ -7,3 +7,5 @@ scripts/.smoke-build/
 coverage/
 *.log
 .npm-cache/
+.builder-cache/
+scripts/sandbox-check-profile/

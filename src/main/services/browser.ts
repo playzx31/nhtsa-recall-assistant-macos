@@ -43,6 +43,50 @@ export interface ChallengeFrameState {
   height: number;
 }
 
+export interface ResultReadinessState {
+  url: string;
+  bodyText: string;
+  fingerprint: string;
+  mutations: number;
+}
+
+export function resultFingerprintFromBodyText(bodyText: string): string {
+  const normalized = bodyText.replace(/\s+/g, " ").trim();
+  const resultStart = normalized.search(/\bVIN:\s*[A-HJ-NPR-Z0-9]{17}\b/i);
+  if (resultStart < 0) return "";
+  const resultText = normalized.slice(resultStart);
+  if (!/\d+\s*Unrepaired Recalls\s*associated with this VIN/i.test(resultText)) return "";
+  return resultText.slice(0, 4_000);
+}
+
+export function isExpectedFreshResult(
+  state: ResultReadinessState,
+  expectedVin: string,
+  previousUrl: string,
+  previousFingerprint: string,
+): boolean {
+  const normalizedVin = expectedVin.trim().toUpperCase();
+  let resultVin = "";
+  try {
+    resultVin = new URL(state.url).searchParams.get("vymm")?.trim().toUpperCase() ?? "";
+  } catch {
+    return false;
+  }
+  const normalizedBody = state.bodyText.replace(/\s+/g, " ").toUpperCase();
+  const displayedVinMatches = normalizedBody.includes(`VIN: ${normalizedVin}`);
+  const counter = state.fingerprint.match(/(\d+)\s*Unrepaired Recalls\s*associated with this VIN/i);
+  const resultCount = counter ? Number(counter[1]) : Number.NaN;
+  const resultDetailsLoaded = resultCount === 0 || /Manufacturer Recall Number/i.test(state.fingerprint);
+  const pageChanged = state.url !== previousUrl || state.mutations > 0;
+  return resultVin === normalizedVin
+    && displayedVinMatches
+    && Number.isFinite(resultCount)
+    && resultDetailsLoaded
+    && pageChanged
+    && state.fingerprint.length > 0
+    && state.fingerprint !== previousFingerprint;
+}
+
 export function isInteractiveChallengeFrame(frame: ChallengeFrameState): boolean {
   if (!frame.visible || frame.width < 180 || frame.height < 60) return false;
   const url = frame.url.toLowerCase();
@@ -82,6 +126,7 @@ export class NhtsaBrowserAdapter implements RecallSourceAdapter {
   constructor(
     private readonly profilePath: string,
     private readonly diagnosticsPath: string,
+    private readonly chromiumSandbox = true,
   ) {}
 
   async launch(): Promise<void> {
@@ -95,6 +140,7 @@ export class NhtsaBrowserAdapter implements RecallSourceAdapter {
     this.context = await chromium.launchPersistentContext(this.profilePath, {
       executablePath,
       headless: false,
+      chromiumSandbox: this.chromiumSandbox,
       viewport: null,
       args: ["--start-maximized", "--disable-features=msEdgeSidebarV2"],
       ignoreHTTPSErrors: false,
@@ -139,12 +185,13 @@ export class NhtsaBrowserAdapter implements RecallSourceAdapter {
     const actualValue = (await input.inputValue()).trim().toUpperCase();
     if (actualValue !== vin) throw new AttentionRequiredError("The NHTSA VIN field did not retain the intended VIN. Automation paused.", "layout");
     await this.verifyCounterWhenPresent(page);
+    const previousUrl = page.url();
     const previousFingerprint = await this.resultFingerprint(page);
     await this.installMutationCounter(page);
     const searchButton = await this.findSearchButton(page, input);
     await searchButton.click();
     callbacks.state("Waiting for result");
-    const freshness = await this.waitForResultMutation(page, previousFingerprint);
+    const freshness = await this.waitForResultMutation(page, vin, previousUrl, previousFingerprint);
     await this.assertNoChallenge(page);
     if (this.latestSiteFailureStatus) {
       const status = this.latestSiteFailureStatus;
@@ -160,7 +207,7 @@ export class NhtsaBrowserAdapter implements RecallSourceAdapter {
         displayedVins: extraction.displayedVins,
         previousFingerprint,
         currentFingerprint: freshness.fingerprint,
-        domMutated: freshness.mutations > 0,
+        domMutated: freshness.mutations > 0 || freshness.navigated,
         cardCount: extraction.cards.length,
         zeroConfirmed,
       });
@@ -242,32 +289,54 @@ export class NhtsaBrowserAdapter implements RecallSourceAdapter {
     });
   }
 
-  private async waitForResultMutation(page: Page, previousFingerprint: string): Promise<{ fingerprint: string; mutations: number }> {
-    try {
-      await page.waitForFunction((previous) => {
-        const holder = window as unknown as { __nhtsaRecallAssistantMutations?: number };
-        const text = document.body.innerText.replace(/\s+/g, " ");
-        const hasResult = /(?:Unrepaired Recalls associated with this VIN|Manufacturer Recall Number)/i.test(text);
-        const fingerprint = text.match(/\d+\s+Unrepaired Recalls associated with this VIN[\s\S]*/i)?.[0]?.slice(0, 4000) ?? "";
-        return (holder.__nhtsaRecallAssistantMutations ?? 0) > 0 && hasResult && fingerprint !== previous;
-      }, previousFingerprint, { timeout: 60_000, polling: 250 });
-      await page.waitForTimeout(700);
-      return page.evaluate(() => {
-        const holder = window as unknown as { __nhtsaRecallAssistantMutations?: number };
-        const text = document.body.innerText.replace(/\s+/g, " ");
-        return {
-          fingerprint: text.match(/\d+\s+Unrepaired Recalls associated with this VIN[\s\S]*/i)?.[0]?.slice(0, 4000) ?? "",
-          mutations: holder.__nhtsaRecallAssistantMutations ?? 0,
-        };
-      });
-    } catch {
-      await this.assertNoChallenge(page);
-      throw new TransientLookupError("Timed out waiting for a new NHTSA result. The prior page was not reused.");
+  private async waitForResultMutation(
+    page: Page,
+    expectedVin: string,
+    previousUrl: string,
+    previousFingerprint: string,
+  ): Promise<{ fingerprint: string; mutations: number; navigated: boolean }> {
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      try {
+        const state = await this.readResultReadinessState(page);
+        if (isExpectedFreshResult(state, expectedVin, previousUrl, previousFingerprint)) {
+          await page.waitForTimeout(700);
+          const settled = await this.readResultReadinessState(page);
+          if (isExpectedFreshResult(settled, expectedVin, previousUrl, previousFingerprint)) {
+            return {
+              fingerprint: settled.fingerprint,
+              mutations: settled.mutations,
+              navigated: settled.url !== previousUrl,
+            };
+          }
+        }
+      } catch {
+        // A full NHTSA navigation briefly destroys the old execution context.
+      }
+      await page.waitForTimeout(250);
     }
+    await this.assertNoChallenge(page);
+    throw new TransientLookupError("Timed out waiting for a new NHTSA result. The prior page was not reused.");
   }
 
   private async resultFingerprint(page: Page): Promise<string> {
-    return page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").match(/\d+\s+Unrepaired Recalls associated with this VIN[\s\S]*/i)?.[0]?.slice(0, 4000) ?? "");
+    const bodyText = await page.locator("body").innerText();
+    return resultFingerprintFromBodyText(bodyText);
+  }
+
+  private async readResultReadinessState(page: Page): Promise<ResultReadinessState> {
+    const state = await page.evaluate(() => {
+      const holder = window as unknown as { __nhtsaRecallAssistantMutations?: number };
+      return {
+        url: window.location.href,
+        bodyText: document.body.innerText,
+        mutations: holder.__nhtsaRecallAssistantMutations ?? 0,
+      };
+    });
+    return {
+      ...state,
+      fingerprint: resultFingerprintFromBodyText(state.bodyText),
+    };
   }
 
   private async assertNoChallenge(page: Page): Promise<void> {
