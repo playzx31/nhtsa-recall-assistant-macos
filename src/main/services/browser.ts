@@ -36,6 +36,24 @@ interface PageExtraction {
   zeroCandidateTexts: string[];
 }
 
+export interface ChallengeFrameState {
+  url: string;
+  visible: boolean;
+  width: number;
+  height: number;
+}
+
+export function isInteractiveChallengeFrame(frame: ChallengeFrameState): boolean {
+  if (!frame.visible || frame.width < 180 || frame.height < 60) return false;
+  const url = frame.url.toLowerCase();
+  const recaptchaDialog = /\/recaptcha\/(?:api2|enterprise)\/bframe(?:[/?]|$)/.test(url);
+  const recaptchaCheckbox = /\/recaptcha\/(?:api2|enterprise)\/anchor(?:[/?]|$)/.test(url)
+    && !/[?&]size=invisible(?:&|$)/.test(url);
+  const hcaptcha = /hcaptcha\.com\/.*(?:challenge|checkbox)/.test(url);
+  const cloudflare = /challenges\.cloudflare\.com\//.test(url);
+  return recaptchaDialog || recaptchaCheckbox || hcaptcha || cloudflare;
+}
+
 function possibleBrowserPaths(): string[] {
   const local = process.env.LOCALAPPDATA ?? "";
   return [
@@ -253,9 +271,22 @@ export class NhtsaBrowserAdapter implements RecallSourceAdapter {
   }
 
   private async assertNoChallenge(page: Page): Promise<void> {
-    const challengeFrame = page.frames().some((frame) => /recaptcha|hcaptcha|challenge/i.test(frame.url()));
+    const challengeFrame = (await Promise.all(page.frames().filter((frame) => frame !== page.mainFrame()).map(async (frame) => {
+      try {
+        const element = await frame.frameElement();
+        const [visible, box] = await Promise.all([element.isVisible(), element.boundingBox()]);
+        return isInteractiveChallengeFrame({
+          url: frame.url(),
+          visible,
+          width: box?.width ?? 0,
+          height: box?.height ?? 0,
+        });
+      } catch {
+        return false;
+      }
+    }))).some(Boolean);
     const body = await page.locator("body").innerText().catch(() => "");
-    if (challengeFrame || /(?:verify (?:you are|that you're) human|i'm not a robot|unusual traffic|security challenge)/i.test(body)) {
+    if (challengeFrame || /(?:verify (?:you are|that you're) human|human verification|i'm not a robot|unusual traffic|security challenge|complete the security check|checking your browser)/i.test(body)) {
       await page.bringToFront();
       throw new AttentionRequiredError("Human verification is required in the dedicated browser. Complete it there, then choose Resume.", "captcha");
     }

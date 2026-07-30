@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import { isInteractiveChallengeFrame } from "../src/main/services/browser";
+
+describe("visible human-verification detection", () => {
+  it("ignores NHTSA's visible badge for an invisible reCAPTCHA", () => {
+    expect(isInteractiveChallengeFrame({
+      url: "https://www.google.com/recaptcha/api2/anchor?ar=1&k=site-key&size=invisible&cb=123",
+      visible: true,
+      width: 256,
+      height: 60,
+    })).toBe(false);
+  });
+
+  it("recognizes a visible reCAPTCHA challenge dialog", () => {
+    expect(isInteractiveChallengeFrame({
+      url: "https://www.google.com/recaptcha/api2/bframe?hl=en&v=123",
+      visible: true,
+      width: 400,
+      height: 580,
+    })).toBe(true);
+  });
+
+  it("recognizes a visible reCAPTCHA checkbox", () => {
+    expect(isInteractiveChallengeFrame({
+      url: "https://www.google.com/recaptcha/api2/anchor?ar=1&k=site-key&size=normal",
+      visible: true,
+      width: 304,
+      height: 78,
+    })).toBe(true);
+  });
+
+  it("ignores hidden or collapsed challenge frames", () => {
+    expect(isInteractiveChallengeFrame({
+      url: "https://www.google.com/recaptcha/api2/bframe?hl=en&v=123",
+      visible: false,
+      width: 400,
+      height: 580,
+    })).toBe(false);
+    expect(isInteractiveChallengeFrame({
+      url: "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/if/ov2/av0/rcv",
+      visible: true,
+      width: 1,
+      height: 1,
+    })).toBe(false);
+  });
+
+  it("does not treat an unrelated frame containing the word challenge as CAPTCHA", () => {
+    expect(isInteractiveChallengeFrame({
+      url: "https://example.com/marketing/challenge-stories",
+      visible: true,
+      width: 800,
+      height: 600,
+    })).toBe(false);
+  });
+});
