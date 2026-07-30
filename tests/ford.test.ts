@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import {
+  classifyFordCampaignCards,
+  formatFordCampaigns,
+  isFordAdvanceNoticeAvailability,
+  normalizeFordCampaignCode,
+  uniqueFordCodesInOrder,
+} from "../src/shared/ford";
+
+describe("Ford campaign helpers", () => {
+  it.each([
+    ["25S87/25V544", "25S87"],
+    ["26S28/26V237", "26S28"],
+    ["18N03", "18N03"],
+    [" 20m04 ", "20M04"],
+  ])("normalizes %s", (input, expected) => {
+    expect(normalizeFordCampaignCode(input)).toBe(expected);
+  });
+
+  it("deduplicates in website order and formats with comma-space", () => {
+    const values = ["18N03", "20M04", "18n03", "25N17"];
+    expect(uniqueFordCodesInOrder(values)).toEqual(["18N03", "20M04", "25N17"]);
+    expect(formatFordCampaigns(values)).toBe("18N03, 20M04, 25N17");
+    expect(formatFordCampaigns([])).toBe("");
+  });
+});
+
+describe("Ford Advance Notice classification", () => {
+  it("recognizes the exact unavailable-service banner by itself", () => {
+    expect(isFordAdvanceNoticeAvailability("Recall service not available right now.")).toBe(true);
+  });
+
+  it("uses the selected card's unavailable-service region", () => {
+    const result = classifyFordCampaignCards("2FMPK4G93HBC32473", [{
+      category: "safety",
+      campaignValue: "25S87/25V544",
+      availabilityText: "Recall service not available right now. We have a remedy but parts are not available right now. We will inform you when the service is available.",
+    }]);
+    expect(result.openRecalls).toEqual([]);
+    expect(result.advanceNotices).toEqual(["25S87"]);
+  });
+
+  it("does not treat Recall incomplete alone as Advance Notice", () => {
+    expect(isFordAdvanceNoticeAvailability("Recall incomplete")).toBe(false);
+    const result = classifyFordCampaignCards("VIN", [{
+      category: "safety",
+      campaignValue: "26S28/26V237",
+      availabilityText: "Schedule your free recall service with a dealer.",
+    }]);
+    expect(result.openRecalls).toEqual(["26S28"]);
+    expect(result.advanceNotices).toEqual([]);
+  });
+
+  it("supports equivalent structured parts-unavailable wording", () => {
+    expect(isFordAdvanceNoticeAvailability("Parts are not currently available for the repair. Ford will notify the owner when service becomes available.")).toBe(true);
+  });
+});
+
+describe("Ford category and page-boundary safety", () => {
+  it("keeps safety, Advance Notice, and CSP collections isolated", () => {
+    const result = classifyFordCampaignCards("1FTFX1EF7HKE23408", [
+      { category: "safety", campaignValue: "26S28/26V237", availabilityText: "Schedule your free recall service with a dealer." },
+      { category: "customer-satisfaction", campaignValue: "18N03" },
+      { category: "customer-satisfaction", campaignValue: "20M04" },
+      { category: "customer-satisfaction", campaignValue: "18N03" },
+    ]);
+    expect(result.openRecalls).toEqual(["26S28"]);
+    expect(result.advanceNotices).toEqual([]);
+    expect(result.customerSatisfaction).toEqual(["18N03", "20M04"]);
+  });
+
+  it("ignores Recent Recalls and cannot collect a remedy-paragraph code", () => {
+    const result = classifyFordCampaignCards("VIN", [
+      { category: "safety", campaignValue: "26S28/26V237", availabilityText: "Schedule service now." },
+      { category: "recent", campaignValue: "24S55" },
+    ]);
+    expect(result.openRecalls).toEqual(["26S28"]);
+    expect(result.customerSatisfaction).toEqual([]);
+    expect(JSON.stringify(result)).not.toContain("26N04");
+    expect(JSON.stringify(result)).not.toContain("24S55");
+  });
+});

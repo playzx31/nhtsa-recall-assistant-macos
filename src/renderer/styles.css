@@ -47,3 +47,17 @@ button, input, select { font: inherit; } button { color: inherit; } h1, h2, p { 
 .activity-panel{grid-column:1/-1}.log-count{color:var(--muted);font-size:9px}.activity-log{height:205px;overflow:auto;background:rgba(7,11,18,.42)}.empty-log{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--faint)}.empty-log strong{margin-top:8px;color:var(--muted);font-size:10px}.empty-log span{margin-top:4px;font-size:8px}.log-row{border-bottom:1px solid rgba(153,170,202,.07)}.log-row summary{min-height:38px;display:grid;grid-template-columns:9px 75px 1fr auto;align-items:center;gap:8px;padding:0 15px;list-style:none;cursor:pointer}.log-row summary::-webkit-details-marker{display:none}.log-dot{width:6px;height:6px;border-radius:50%;background:var(--faint)}.log-row.success .log-dot{background:var(--success)}.log-row.warning .log-dot{background:var(--warning)}.log-row.error .log-dot{background:var(--danger)}.log-row time{color:var(--faint);font-family:"Cascadia Mono",Consolas,monospace;font-size:8px}.log-row summary strong{font-size:9px;font-weight:600}.log-row p{padding:0 40px 10px 107px;color:#aab4c6;font-family:"Cascadia Mono",Consolas,monospace;font-size:8px;line-height:1.5}.output-actions{display:flex;gap:8px;padding:11px 15px;border-top:1px solid var(--border)}
 footer{position:fixed;z-index:25;left:0;right:0;bottom:0;height:54px;display:flex;align-items:center;gap:8px;padding:0 25px;color:var(--faint);background:rgba(8,12,19,.96);border-top:1px solid var(--border);font-size:8px;backdrop-filter:blur(18px)}footer svg{color:var(--success)}footer span:last-child{margin-left:auto;color:#7e899c}
 @media(max-width:1150px){.dashboard{grid-template-columns:minmax(620px,1fr) 310px}.metrics-grid{grid-template-columns:repeat(4,1fr)}}
+
+.mapping-grid.four-columns{grid-template-columns:repeat(4,1fr)}
+.run-body>.field+.field{margin-top:10px}
+.metrics-grid{grid-template-columns:repeat(8,1fr)}
+
+/* Modest readability increase requested for dealership use. */
+.brand strong{font-size:15px}.brand span,.header-state small{font-size:11px}.brand .version-badge,.trust-note{font-size:11px}
+.attention-banner strong{font-size:13px}.attention-banner span,.inline-message{font-size:11px}.inline-message button{font-size:10px}
+.section-heading h1{font-size:18px}.section-heading h2{font-size:16px}.eyebrow{font-size:9px}.readiness{font-size:10px}
+.file-picker small,.field>span,.pacing-choice>span{font-size:10px}.file-picker strong{font-size:13px}.file-picker span{font-size:10px}
+.field select,.field input,.path-button{font-size:11px}.mapping-title strong{font-size:12px}.mapping-title>span,.mapping-grid small{font-size:9px}.mapping-grid strong,.empty-mapping{font-size:11px}
+.workbook-facts span,.consent strong,.button,.pacing-choice button,.workflow-pill,.last-result strong,.log-row summary strong{font-size:10px}.consent small,.browser-status span,.safety-line,.run-hint,.metric span,.last-result small,.log-row time,.log-row p,footer{font-size:9px}
+.browser-status strong,.empty-log strong{font-size:11px}.metric strong{font-size:14px}.log-count{font-size:10px}
+@media(max-width:1150px){.metrics-grid{grid-template-columns:repeat(4,1fr)}}

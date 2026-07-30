@@ -23,6 +23,7 @@ const pacingSchema = z.object({ mode: z.enum(["safe", "custom"]), delaySeconds: 
 const settingsSchema = z.object({
   outputDirectory: z.string().max(1024),
   sheetName: z.string().max(128),
+  recallSource: z.enum(["nhtsa", "ford"]),
   testLimit: z.union([z.literal(1), z.literal(2), z.literal(5), z.literal(10)]),
   pacing: pacingSchema,
 });
@@ -30,6 +31,7 @@ const startSchema = z.object({
   workbookPath: z.string().min(1).max(1024),
   sheetName: z.string().min(1).max(128),
   outputDirectory: z.string().min(1).max(1024),
+  recallSource: z.enum(["nhtsa", "ford"]),
   runMode: z.enum(["test", "full"]),
   testLimit: z.union([z.literal(1), z.literal(2), z.literal(5), z.literal(10)]),
   pacing: pacingSchema,
@@ -103,7 +105,7 @@ function registerIpc(workbook: WorkbookService): void {
   ipcMain.handle("job:resume", async () => jobEngine.resume());
   ipcMain.handle("job:stop-after-current", async () => jobEngine.stopAfterCurrent());
   ipcMain.handle("job:retry-errors", async () => jobEngine.retryErrors());
-  ipcMain.handle("browser:launch", async () => jobEngine.launchBrowser());
+  ipcMain.handle("browser:launch", async (_event, value: unknown) => jobEngine.launchBrowser(z.enum(["nhtsa", "ford"]).parse(value)));
   ipcMain.handle("output:open", async (_event, value: unknown) => {
     const kind = z.enum(["output", "folder", "errors"]).parse(value);
     const snapshot = jobEngine.snapshot();
@@ -127,11 +129,14 @@ app.whenReady().then(async () => {
   await smokeDiagnostic("user-data", userData);
   settingsStore = new SettingsStore(userData);
   const workbook = new WorkbookService();
-  const source = createRecallSource("nhtsa-visible-browser", path.join(userData, "browser-profile"), path.join(userData, "diagnostics"));
+  const sources = {
+    nhtsa: createRecallSource("nhtsa", path.join(userData, "browser-profile"), path.join(userData, "diagnostics")),
+    ford: createRecallSource("ford", path.join(userData, "ford-browser-profile"), path.join(userData, "diagnostics")),
+  };
   jobEngine = new JobEngine({
     workbook,
     journals: new JournalStore(userData),
-    source,
+    sources,
     diagnosticsPath: path.join(userData, "diagnostics"),
     emit: emitSnapshot,
     alert: (message) => {

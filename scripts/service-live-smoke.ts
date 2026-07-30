@@ -4,7 +4,7 @@ import ExcelJS from "exceljs";
 import { NhtsaBrowserAdapter } from "../src/main/services/browser";
 import { WorkbookService } from "../src/main/services/workbook";
 
-const root = path.resolve(process.cwd(), "..", "service-live-smoke-v103");
+const root = path.resolve(process.cwd(), "..", "service-live-smoke-v110");
 const vins = ["2FMPK4G93HBC32473", "2FMPK4G95HBC32474"];
 
 async function main() {

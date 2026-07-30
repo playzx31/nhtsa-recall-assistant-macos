@@ -1,6 +1,6 @@
 # NHTSA Recall Assistant
 
-Windows desktop workflow for sequential, visible NHTSA VIN recall checks and safe XLSX updates.
+Windows desktop workflow for sequential, visible NHTSA or Ford VIN campaign checks and safe XLSX updates.
 
 ## What it protects
 
@@ -10,6 +10,15 @@ Windows desktop workflow for sequential, visible NHTSA VIN recall checks and saf
 - Workbook replacements, settings, and progress journals use recoverable atomic writes.
 - CAPTCHA, rate controls, VIN mismatches, stale results, timeouts, and layout changes pause or retry safely.
 - Electron uses context isolation, a sandboxed renderer, no renderer Node integration, a narrow preload bridge, and schema-validated IPC.
+
+## Recall sources
+
+- **NHTSA** preserves the original verified Manufacturer Recall Number workflow and writes `Recalls` and `Advance Notice` using `; ` separators.
+- **Ford VIN Lookup** uses Ford's public recall page, verifies the displayed VIN, clicks every VIN-specific Safety and Environmental Recall and Customer Satisfaction Program card, and reads only each selected panel's dedicated `Campaign` field.
+- Ford keeps the campaign code before `/`, writes Ford categories using `, ` separators, and never reads or clicks the general `Recent Recalls` section.
+- A Ford safety campaign is Advance Notice only when the selected panel's structured availability region says recall service or required parts are not currently available. `Recall incomplete` alone remains a normal recall.
+
+The workbook must contain `VIN`, `Recalls`, and `Advance Notice`. Ford mode additionally requires `Customer Satisfaction`. Headers are trimmed, matched case-insensitively, and may appear within the first 25 worksheet rows.
 
 ## Local development
 
@@ -24,6 +33,6 @@ npm.cmd start
 
 Create the packaged app with `npm.cmd run package`. The NSIS installer and one-file portable executable are produced from that Forge package with `npm.cmd run dist:win`.
 
-## NHTSA usage limitation
+## Site-usage limitation
 
-NHTSA's public consumer lookup is designed for individual VIN searches. Large jobs can be rate-controlled or interrupted. This application performs no concurrent searches and does not bypass CAPTCHA, site protections, or access controls. It is designed to pause safely and to accept an authorized commercial recall-source adapter later.
+Public consumer lookup pages are designed for individual VIN searches. Large jobs can be rate-controlled or interrupted. This application performs no concurrent searches and does not bypass CAPTCHA, site protections, or access controls. It pauses safely when verification or site attention is required.

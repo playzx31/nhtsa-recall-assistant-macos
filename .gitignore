@@ -4,6 +4,7 @@ node_modules/
 out/
 builder-out/
 scripts/.smoke-build/
+scripts/.ford-smoke-build/
 coverage/
 *.log
 .npm-cache/

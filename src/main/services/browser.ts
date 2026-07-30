@@ -19,6 +19,7 @@ export class TransientLookupError extends Error {
 
 export interface LookupCallbacks {
   state(state: WorkflowState): void;
+  log?(message: string, details?: string): void;
 }
 
 export interface RecallSourceAdapter {

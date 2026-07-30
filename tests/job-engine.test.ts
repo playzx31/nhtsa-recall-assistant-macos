@@ -20,7 +20,7 @@ class FakeWorkbook {
     private readonly jobRecords: JobRecord[],
     private readonly onWrite: (completed: CompletedRow[]) => Promise<void> = async () => undefined,
   ) {}
-  async inspect(): Promise<WorkbookInspection> { return { path: path.join(this.root, "input.xlsx"), fileName: "input.xlsx", sheets: [{ name: "Inventory", mapping: { vin: 2, recalls: 6, advanceNotice: 7 }, headerLabels: {}, dataRows: this.jobRecords.length, validVins: this.jobRecords.length, invalidVins: 0, existingRecallCells: 0 }] }; }
+  async inspect(): Promise<WorkbookInspection> { return { path: path.join(this.root, "input.xlsx"), fileName: "input.xlsx", sheets: [{ name: "Inventory", mapping: { headerRow: 1, vin: 2, recalls: 6, advanceNotice: 7 }, headerLabels: {}, dataRows: this.jobRecords.length, validVins: this.jobRecords.length, invalidVins: 0, existingRecallCells: 0, existingFordResultCells: 0, fordReady: false }] }; }
   async records(): Promise<JobRecord[]> { return this.jobRecords; }
   async createOutput(): Promise<{ outputPath: string; errorReportPath: string }> { return { outputPath: path.join(this.root, "output.xlsx"), errorReportPath: path.join(this.root, "errors.csv") }; }
   async writeVerifiedResults(_outputPath: string, _sheetName: string, completed: CompletedRow[]): Promise<void> { await this.onWrite(completed); }
@@ -38,7 +38,7 @@ class FakeSource implements RecallSourceAdapter {
   async bringToFront(): Promise<void> {}
 }
 
-const request: StartJobRequest = { workbookPath: "input.xlsx", sheetName: "Inventory", outputDirectory: ".", runMode: "full", testLimit: 5, pacing: { mode: "safe", delaySeconds: 15 }, overwriteExisting: false };
+const request: StartJobRequest = { workbookPath: "input.xlsx", sheetName: "Inventory", outputDirectory: ".", recallSource: "nhtsa", runMode: "full", testLimit: 5, pacing: { mode: "safe", delaySeconds: 15 }, overwriteExisting: false };
 const clear = (vin: string): RecallResult => ({ vin, openRecalls: [], advanceNotices: [], clear: true });
 async function until(engine: JobEngine, predicate: (snapshot: JobSnapshot) => boolean): Promise<JobSnapshot> {
   for (let index = 0; index < 100; index += 1) {

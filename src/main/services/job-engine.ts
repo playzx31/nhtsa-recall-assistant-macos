@@ -5,6 +5,7 @@ import type {
   ActivityEntry,
   JobSnapshot,
   RecallResult,
+  RecallSourceKind,
   RowError,
   StartJobRequest,
   WorkflowState,
@@ -15,14 +16,15 @@ import type { JobJournal, JobRecord } from "./journal";
 import { JournalStore } from "./journal";
 import { WorkbookService } from "./workbook";
 
-const EMPTY_COUNTS = { total: 0, processed: 0, clear: 0, openRecall: 0, advanceNotice: 0, errors: 0, remaining: 0 };
+const EMPTY_COUNTS = { total: 0, processed: 0, clear: 0, openRecall: 0, advanceNotice: 0, customerSatisfaction: 0, errors: 0, remaining: 0 };
 
 function csv(value: string | number): string { return `"${String(value).replace(/"/g, '""')}"`; }
 
 export interface JobEngineOptions {
   workbook: WorkbookService;
   journals: JournalStore;
-  source: RecallSourceAdapter;
+  sources?: Partial<Record<RecallSourceKind, RecallSourceAdapter>>;
+  source?: RecallSourceAdapter;
   diagnosticsPath: string;
   emit(snapshot: JobSnapshot): void;
   alert(message: string): void;
@@ -41,9 +43,11 @@ export class JobEngine {
   private runningLoop = false;
   private consecutiveSiteFailures = 0;
   private readonly delay: (milliseconds: number) => Promise<void>;
+  private readonly customDelay: boolean;
 
   constructor(private readonly options: JobEngineOptions) {
     this.delay = options.delay ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
+    this.customDelay = Boolean(options.delay);
   }
 
   async initialize(): Promise<JobSnapshot> {
@@ -62,6 +66,7 @@ export class JobEngine {
     const completed = this.journal.completed;
     const openRecall = completed.filter((item) => item.result.openRecalls.length > 0).length;
     const advanceNotice = completed.filter((item) => item.result.advanceNotices.length > 0).length;
+    const customerSatisfaction = completed.filter((item) => (item.result.customerSatisfaction?.length ?? 0) > 0).length;
     const clear = completed.filter((item) => item.result.clear).length;
     const processedRows = new Set(completed.map((item) => item.row));
     const errorRows = new Set(this.journal.errors.filter((error) => !processedRows.has(error.row)).map((error) => error.row));
@@ -82,7 +87,7 @@ export class JobEngine {
       startedAt: this.journal.createdAt,
       updatedAt: this.journal.updatedAt,
       attentionMessage: this.attentionMessage || undefined,
-      counts: { total, processed: processedRows.size, clear, openRecall, advanceNotice, errors: errorRows.size, remaining },
+      counts: { total, processed: processedRows.size, clear, openRecall, advanceNotice, customerSatisfaction, errors: errorRows.size, remaining },
       estimatedSecondsRemaining: Math.round((remaining + errorRows.size) * Math.max(perCompleted, this.journal.request.pacing.delaySeconds)),
       logs: this.journal.logs.slice(-300),
       canResumeInterrupted: this.journal.status === "paused" || this.journal.status === "needs-attention" || this.journal.status === "stopping",
@@ -94,7 +99,9 @@ export class JobEngine {
     const inspection = await this.options.workbook.inspect(request.workbookPath);
     const sheet = inspection.sheets.find((candidate) => candidate.name === request.sheetName);
     if (!sheet?.mapping) throw new Error(sheet?.error ?? "The selected worksheet does not have the required headers.");
-    if (sheet.existingRecallCells > 0 && !request.overwriteExisting) {
+    if (request.recallSource === "ford" && !sheet.fordReady) throw new Error(sheet.fordError ?? "Ford mode requires a Customer Satisfaction column.");
+    const existingResultCells = request.recallSource === "ford" ? sheet.existingFordResultCells : sheet.existingRecallCells;
+    if (existingResultCells > 0 && !request.overwriteExisting) {
       throw new Error("Existing recall cells were detected. Explicitly confirm overwrite before starting.");
     }
     const records = await this.options.workbook.records(request.workbookPath, request.sheetName);
@@ -191,10 +198,11 @@ export class JobEngine {
     return this.resume();
   }
 
-  async launchBrowser(): Promise<{ ok: boolean; message: string }> {
+  async launchBrowser(kind: RecallSourceKind = "nhtsa"): Promise<{ ok: boolean; message: string }> {
     try {
-      await this.options.source.launch();
-      return { ok: true, message: "Dedicated browser connected." };
+      const activeKind = this.journal && this.journal.status !== "completed" ? this.journal.request.recallSource ?? "nhtsa" : kind;
+      await this.sourceFor(activeKind).launch();
+      return { ok: true, message: `Dedicated ${activeKind === "ford" ? "Ford" : "NHTSA"} browser connected.` };
     } catch (error) {
       return { ok: false, message: this.message(error) };
     }
@@ -204,7 +212,7 @@ export class JobEngine {
     if (this.runningLoop || !this.journal) return;
     this.runningLoop = true;
     try {
-      await this.options.source.launch();
+      await this.activeSource().launch();
       while (this.journal.status === "running") {
         const completedRows = new Set(this.journal.completed.map((item) => item.row));
         const erroredRows = new Set(this.journal.errors.map((item) => item.row));
@@ -221,7 +229,7 @@ export class JobEngine {
         if (more && this.journal.status === "running") {
           this.workflowState = "Retry waiting";
           this.emit();
-          await this.delay(this.journal.request.pacing.delaySeconds * 1000);
+          await this.waitInterruptibly(this.journal.request.pacing.delaySeconds * 1000);
         }
       }
       if (this.journal.status === "running") {
@@ -260,7 +268,11 @@ export class JobEngine {
     while (attempt < 3 && this.journal.status === "running") {
       attempt += 1;
       try {
-        const result = await this.options.source.lookup(record.vin, { state: (state) => { this.workflowState = state; this.emit(); } });
+        const source = this.activeSource();
+        const result = await source.lookup(record.vin, {
+          state: (state) => { this.workflowState = state; this.emit(); },
+          log: (message, details) => { this.addLog("info", message, details); this.emit(); },
+        });
         if (result.vin !== record.vin) throw new AttentionRequiredError("The recall source returned a VIN mismatch. Nothing was saved.", "layout");
         await this.saveSuccess(record, result);
         this.consecutiveSiteFailures = 0;
@@ -270,7 +282,7 @@ export class JobEngine {
         if (error instanceof AttentionRequiredError) {
           await this.recordError(record, error.message, attempt, error.kind !== "layout");
           await this.requireAttention(error.message);
-          await this.options.source.bringToFront().catch(() => undefined);
+          await this.activeSource().bringToFront().catch(() => undefined);
           return;
         }
         const transient = error instanceof TransientLookupError;
@@ -285,7 +297,8 @@ export class JobEngine {
           this.workflowState = "Retry waiting";
           this.addLog("warning", `Row ${record.row} timed out or failed. Retrying after a ${cooldownSeconds}-second cooldown.`, this.message(error));
           this.emit();
-          await this.delay(cooldownSeconds * 1000);
+          await this.waitInterruptibly(cooldownSeconds * 1000);
+          if (this.journal.status !== "running") return;
           continue;
         }
         await this.recordError(record, this.message(error), attempt, transient);
@@ -307,12 +320,22 @@ export class JobEngine {
     await this.options.journals.save(this.journal);
     await this.writeErrorReport();
     this.workflowState = result.clear ? "Clear" : "Completed";
-    this.lastVerifiedResult = result.clear
-      ? `${record.vin} · confirmed clear`
-      : `${record.vin} · ${result.openRecalls.length} open · ${result.advanceNotices.length} advance`;
-    this.addLog("success", result.clear
-      ? `Row ${record.row}: NHTSA confirmed zero unrepaired recalls.`
-      : `Row ${record.row}: verified and saved ${[result.openRecalls.length && `${result.openRecalls.length} open`, result.advanceNotices.length && `${result.advanceNotices.length} advance`].filter(Boolean).join(" and ")} recall result${result.openRecalls.length + result.advanceNotices.length === 1 ? "" : "s"}.`);
+    if (result.source === "ford") {
+      const customerCount = result.customerSatisfaction?.length ?? 0;
+      this.lastVerifiedResult = result.clear
+        ? `${record.vin} · confirmed clear`
+        : `${record.vin} · ${result.openRecalls.length} recall · ${result.advanceNotices.length} advance · ${customerCount} customer satisfaction`;
+      this.addLog("success", result.clear
+        ? `Row ${record.row}: Ford confirmed no applicable campaigns.`
+        : `Row ${record.row}: verified and saved ${[result.openRecalls.length && `${result.openRecalls.length} recall`, result.advanceNotices.length && `${result.advanceNotices.length} advance`, customerCount && `${customerCount} customer satisfaction`].filter(Boolean).join(", ")} campaign${result.openRecalls.length + result.advanceNotices.length + customerCount === 1 ? "" : "s"}.`);
+    } else {
+      this.lastVerifiedResult = result.clear
+        ? `${record.vin} · confirmed clear`
+        : `${record.vin} · ${result.openRecalls.length} open · ${result.advanceNotices.length} advance`;
+      this.addLog("success", result.clear
+        ? `Row ${record.row}: NHTSA confirmed zero unrepaired recalls.`
+        : `Row ${record.row}: verified and saved ${[result.openRecalls.length && `${result.openRecalls.length} open`, result.advanceNotices.length && `${result.advanceNotices.length} advance`].filter(Boolean).join(" and ")} recall result${result.openRecalls.length + result.advanceNotices.length === 1 ? "" : "s"}.`);
+    }
     await this.options.journals.save(this.journal);
     this.emit();
   }
@@ -351,7 +374,7 @@ export class JobEngine {
 
   private async captureFailure(row: number, attempt: number): Promise<void> {
     const file = path.join(this.options.diagnosticsPath, `row-${row}-attempt-${attempt}-${Date.now()}.png`);
-    await this.options.source.screenshot(file).catch(() => undefined);
+    await this.activeSource().screenshot(file).catch(() => undefined);
   }
 
   private async writeErrorReport(): Promise<void> {
@@ -374,4 +397,25 @@ export class JobEngine {
 
   private emit(): void { this.options.emit(this.snapshot()); }
   private message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+
+  private sourceFor(kind: RecallSourceKind): RecallSourceAdapter {
+    const source = this.options.sources?.[kind] ?? this.options.source;
+    if (!source) throw new Error(`The ${kind === "ford" ? "Ford" : "NHTSA"} recall source is not configured.`);
+    return source;
+  }
+
+  private activeSource(): RecallSourceAdapter {
+    return this.sourceFor(this.journal?.request.recallSource ?? "nhtsa");
+  }
+
+  private async waitInterruptibly(milliseconds: number): Promise<void> {
+    if (this.customDelay) {
+      await this.delay(milliseconds);
+      return;
+    }
+    const deadline = Date.now() + milliseconds;
+    while (Date.now() < deadline && this.journal?.status === "running" && !this.pauseRequested && !this.stopRequested) {
+      await this.delay(Math.min(250, deadline - Date.now()));
+    }
+  }
 }

@@ -16,10 +16,14 @@ export type WorkflowState =
 
 export type JobStatus = "idle" | "running" | "paused" | "stopping" | "completed" | "needs-attention";
 
+export type RecallSourceKind = "nhtsa" | "ford";
+
 export interface ColumnMapping {
+  headerRow: number;
   vin: number;
   recalls: number;
   advanceNotice: number;
+  customerSatisfaction?: number;
   location?: number;
   unitNumber?: number;
   model?: number;
@@ -34,6 +38,9 @@ export interface SheetInspection {
   validVins: number;
   invalidVins: number;
   existingRecallCells: number;
+  existingFordResultCells: number;
+  fordReady: boolean;
+  fordError?: string;
   error?: string;
 }
 
@@ -51,6 +58,7 @@ export interface PacingSettings {
 export interface AppSettings {
   outputDirectory: string;
   sheetName: string;
+  recallSource: RecallSourceKind;
   testLimit: 1 | 2 | 5 | 10;
   pacing: PacingSettings;
 }
@@ -59,6 +67,7 @@ export interface StartJobRequest {
   workbookPath: string;
   sheetName: string;
   outputDirectory: string;
+  recallSource: RecallSourceKind;
   runMode: "test" | "full";
   testLimit: 1 | 2 | 5 | 10;
   pacing: PacingSettings;
@@ -74,6 +83,8 @@ export interface RecallResult {
   vin: string;
   openRecalls: string[];
   advanceNotices: string[];
+  customerSatisfaction?: string[];
+  source?: RecallSourceKind;
   clear: boolean;
 }
 
@@ -100,6 +111,7 @@ export interface RunCounts {
   clear: number;
   openRecall: number;
   advanceNotice: number;
+  customerSatisfaction: number;
   errors: number;
   remaining: number;
 }
@@ -141,7 +153,7 @@ export interface RendererApi {
   resumeInterrupted(): Promise<JobSnapshot>;
   stopAfterCurrent(): Promise<JobSnapshot>;
   retryErrors(): Promise<JobSnapshot>;
-  launchBrowser(): Promise<{ ok: boolean; message: string }>;
+  launchBrowser(source: RecallSourceKind): Promise<{ ok: boolean; message: string }>;
   openPath(kind: "output" | "folder" | "errors"): Promise<{ ok: boolean; message?: string }>;
   onSnapshot(listener: (snapshot: JobSnapshot) => void): () => void;
 }

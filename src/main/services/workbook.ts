@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import ExcelJS from "exceljs";
 import type { ColumnMapping, RecallResult, SheetInspection, WorkbookInspection } from "../../shared/contracts";
+import { formatFordCampaigns } from "../../shared/ford";
 import { joinedRecallNumbers } from "../../shared/recalls";
 import { normalizeVin, validateVin } from "../../shared/vin";
 import type { CompletedRow, JobRecord } from "./journal";
@@ -17,6 +18,7 @@ const OPTIONAL_HEADERS: Record<"location" | "unitNumber" | "model" | "year", str
   model: ["model"],
   year: ["year"],
 };
+const CUSTOMER_SATISFACTION_HEADERS = ["customer satisfaction", "customer satisfaction program", "customer satisfaction programs"];
 
 function headerText(value: ExcelJS.CellValue): string {
   if (value && typeof value === "object" && "richText" in value) {
@@ -33,30 +35,79 @@ function locateHeader(headers: Map<string, number>, aliases: string[]): number |
   return aliases.map((alias) => headers.get(alias)).find((value) => value !== undefined);
 }
 
-function detectMapping(sheet: ExcelJS.Worksheet): { mapping: ColumnMapping | null; labels: Record<string, string>; error?: string } {
+interface DetectedMapping {
+  mapping: ColumnMapping | null;
+  labels: Record<string, string>;
+  fordReady: boolean;
+  fordError?: string;
+  error?: string;
+}
+
+function rowHeaders(sheet: ExcelJS.Worksheet, rowNumber: number): Map<string, number> {
   const headers = new Map<string, number>();
-  const labels: Record<string, string> = {};
-  sheet.getRow(1).eachCell({ includeEmpty: false }, (cell, column) => {
+  sheet.getRow(rowNumber).eachCell({ includeEmpty: false }, (cell, column) => {
     const normalized = normalizedHeader(cell.value);
     if (normalized && !headers.has(normalized)) headers.set(normalized, column);
   });
+  return headers;
+}
+
+function detectMapping(sheet: ExcelJS.Worksheet): DetectedMapping {
+  let headerRow = 1;
+  let headers = rowHeaders(sheet, headerRow);
+  let bestScore = -1;
+  const maximumHeaderRow = Math.min(Math.max(sheet.rowCount, 1), 25);
+  for (let row = 1; row <= maximumHeaderRow; row += 1) {
+    const candidate = rowHeaders(sheet, row);
+    const score = [REQUIRED_HEADERS.vin, REQUIRED_HEADERS.recalls, REQUIRED_HEADERS.advanceNotice]
+      .filter((aliases) => locateHeader(candidate, aliases) !== undefined).length;
+    if (score > bestScore) {
+      bestScore = score;
+      headerRow = row;
+      headers = candidate;
+    }
+    if (score === 3) break;
+  }
+
+  const labels: Record<string, string> = {};
   const required = {
     vin: locateHeader(headers, REQUIRED_HEADERS.vin),
     recalls: locateHeader(headers, REQUIRED_HEADERS.recalls),
     advanceNotice: locateHeader(headers, REQUIRED_HEADERS.advanceNotice),
   };
-  for (const [key, aliases] of Object.entries({ ...REQUIRED_HEADERS, ...OPTIONAL_HEADERS })) {
+  for (const [key, aliases] of Object.entries({ ...REQUIRED_HEADERS, ...OPTIONAL_HEADERS, customerSatisfaction: CUSTOMER_SATISFACTION_HEADERS })) {
     const column = locateHeader(headers, aliases);
-    if (column) labels[key] = `${sheet.getColumn(column).letter} · ${headerText(sheet.getCell(1, column).value)}`;
+    if (column) labels[key] = `${sheet.getColumn(column).letter} · ${headerText(sheet.getCell(headerRow, column).value)}`;
   }
   const missing = Object.entries(required).filter(([, value]) => !value).map(([key]) => key === "advanceNotice" ? "advance notice" : key);
-  if (missing.length) return { mapping: null, labels, error: `Missing required header${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}.` };
-  const mapping: ColumnMapping = required as ColumnMapping;
+  if (missing.length) {
+    return {
+      mapping: null,
+      labels,
+      fordReady: false,
+      fordError: "Ford mode also requires Customer Satisfaction.",
+      error: `Missing required header${missing.length > 1 ? "s" : ""}: ${missing.join(", ")}.`,
+    };
+  }
+
+  const mapping: ColumnMapping = {
+    headerRow,
+    vin: required.vin!,
+    recalls: required.recalls!,
+    advanceNotice: required.advanceNotice!,
+  };
   for (const [key, aliases] of Object.entries(OPTIONAL_HEADERS)) {
     const column = locateHeader(headers, aliases);
     if (column) mapping[key as keyof typeof OPTIONAL_HEADERS] = column;
   }
-  return { mapping, labels };
+  const customerSatisfaction = locateHeader(headers, CUSTOMER_SATISFACTION_HEADERS);
+  if (customerSatisfaction) mapping.customerSatisfaction = customerSatisfaction;
+  return {
+    mapping,
+    labels,
+    fordReady: customerSatisfaction !== undefined,
+    fordError: customerSatisfaction === undefined ? "Missing required Ford header: Customer Satisfaction." : undefined,
+  };
 }
 
 function hasValue(cell: ExcelJS.Cell): boolean {
@@ -71,17 +122,19 @@ export class WorkbookService {
     const sheets: SheetInspection[] = workbook.worksheets.map((sheet) => {
       const detected = detectMapping(sheet);
       if (!detected.mapping) {
-        return { name: sheet.name, mapping: null, headerLabels: detected.labels, dataRows: 0, validVins: 0, invalidVins: 0, existingRecallCells: 0, error: detected.error };
+        return { name: sheet.name, mapping: null, headerLabels: detected.labels, dataRows: 0, validVins: 0, invalidVins: 0, existingRecallCells: 0, existingFordResultCells: 0, fordReady: false, fordError: detected.fordError, error: detected.error };
       }
-      let dataRows = 0, validVins = 0, invalidVins = 0, existingRecallCells = 0;
-      for (let row = 2; row <= sheet.rowCount; row += 1) {
+      let dataRows = 0, validVins = 0, invalidVins = 0, existingRecallCells = 0, existingFordResultCells = 0;
+      for (let row = detected.mapping.headerRow + 1; row <= sheet.rowCount; row += 1) {
         const vin = normalizeVin(sheet.getCell(row, detected.mapping.vin).value);
         if (!vin) continue;
         dataRows += 1;
         if (validateVin(vin).valid) validVins += 1; else invalidVins += 1;
-        if (hasValue(sheet.getCell(row, detected.mapping.recalls)) || hasValue(sheet.getCell(row, detected.mapping.advanceNotice))) existingRecallCells += 1;
+        const hasRecallData = hasValue(sheet.getCell(row, detected.mapping.recalls)) || hasValue(sheet.getCell(row, detected.mapping.advanceNotice));
+        if (hasRecallData) existingRecallCells += 1;
+        if (hasRecallData || (detected.mapping.customerSatisfaction !== undefined && hasValue(sheet.getCell(row, detected.mapping.customerSatisfaction)))) existingFordResultCells += 1;
       }
-      return { name: sheet.name, mapping: detected.mapping, headerLabels: detected.labels, dataRows, validVins, invalidVins, existingRecallCells };
+      return { name: sheet.name, mapping: detected.mapping, headerLabels: detected.labels, dataRows, validVins, invalidVins, existingRecallCells, existingFordResultCells, fordReady: detected.fordReady, fordError: detected.fordError };
     });
     return { path: workbookPath, fileName: path.basename(workbookPath), sheets };
   }
@@ -105,7 +158,7 @@ export class WorkbookService {
     const { mapping, error } = detectMapping(sheet);
     if (!mapping) throw new Error(error);
     const records: JobRecord[] = [];
-    for (let row = 2; row <= sheet.rowCount; row += 1) {
+    for (let row = mapping.headerRow + 1; row <= sheet.rowCount; row += 1) {
       const rawVin = headerText(sheet.getCell(row, mapping.vin).value);
       const vin = normalizeVin(rawVin);
       if (vin) records.push(Object.freeze({ row, vin, rawVin }));
@@ -131,15 +184,21 @@ export class WorkbookService {
       if (expectedVin !== item.vin) throw new Error(`Workbook row ${item.row} no longer contains the expected VIN. Save paused.`);
       const recallsCell = sheet.getCell(item.row, mapping.recalls);
       const advanceCell = sheet.getCell(item.row, mapping.advanceNotice);
-      const expectedRecalls = joinedRecallNumbers(item.result.openRecalls);
-      const expectedAdvance = joinedRecallNumbers(item.result.advanceNotices);
+      const fordResult = item.result.source === "ford";
+      if (fordResult && mapping.customerSatisfaction === undefined) throw new Error("The Customer Satisfaction column is missing from the output copy.");
+      const customerCell = fordResult ? sheet.getCell(item.row, mapping.customerSatisfaction!) : null;
+      const expectedRecalls = fordResult ? formatFordCampaigns(item.result.openRecalls) : joinedRecallNumbers(item.result.openRecalls);
+      const expectedAdvance = fordResult ? formatFordCampaigns(item.result.advanceNotices) : joinedRecallNumbers(item.result.advanceNotices);
+      const expectedCustomer = fordResult ? formatFordCampaigns(item.result.customerSatisfaction ?? []) : "";
       const alreadyMatchesVerifiedResult = headerText(recallsCell.value) === expectedRecalls
-        && headerText(advanceCell.value) === expectedAdvance;
-      if (!overwriteExisting && (hasValue(recallsCell) || hasValue(advanceCell)) && !alreadyMatchesVerifiedResult) {
+        && headerText(advanceCell.value) === expectedAdvance
+        && (!customerCell || headerText(customerCell.value) === expectedCustomer);
+      if (!overwriteExisting && (hasValue(recallsCell) || hasValue(advanceCell) || Boolean(customerCell && hasValue(customerCell))) && !alreadyMatchesVerifiedResult) {
         throw new Error(`Row ${item.row} contains existing recall data and overwrite permission was not granted.`);
       }
       this.assignPreservingStyle(recallsCell, expectedRecalls);
       this.assignPreservingStyle(advanceCell, expectedAdvance);
+      if (customerCell) this.assignPreservingStyle(customerCell, expectedCustomer);
     }
     const temp = `${outputPath}.writing`;
     const backup = `${outputPath}.backup`;
@@ -191,6 +250,8 @@ export function resultForCells(vin: string, openRecalls: string, advanceNotices:
     vin,
     openRecalls: openRecalls ? openRecalls.split("; ") : [],
     advanceNotices: advanceNotices ? advanceNotices.split("; ") : [],
+    customerSatisfaction: [],
+    source: "nhtsa",
     clear: !openRecalls && !advanceNotices,
   };
 }

@@ -5,6 +5,7 @@ import type { AppSettings } from "../../shared/contracts";
 export const DEFAULT_SETTINGS: AppSettings = {
   outputDirectory: "",
   sheetName: "",
+  recallSource: "nhtsa",
   testLimit: 1,
   pacing: { mode: "safe", delaySeconds: 15 },
 };

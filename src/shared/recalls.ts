@@ -21,7 +21,7 @@ export function classifyRecallCards(vin: string, cards: RecallCard[]): RecallRes
   }
   const open = uniqueInOrder(openRecalls);
   const advance = uniqueInOrder(advanceNotices);
-  return { vin, openRecalls: open, advanceNotices: advance, clear: cards.length === 0 };
+  return { vin, source: "nhtsa", openRecalls: open, advanceNotices: advance, customerSatisfaction: [], clear: cards.length === 0 };
 }
 
 export function joinedRecallNumbers(values: string[]): string {

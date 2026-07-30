@@ -1,0 +1,351 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { chromium, type BrowserContext, type Locator, type Page } from "playwright-core";
+import type { RecallResult } from "../../shared/contracts";
+import { classifyFordCampaignCards, type FordCampaignCard, type FordCampaignCategory } from "../../shared/ford";
+import {
+  AttentionRequiredError,
+  TransientLookupError,
+  findInstalledBrowser,
+  isInteractiveChallengeFrame,
+  type LookupCallbacks,
+  type RecallSourceAdapter,
+} from "./browser";
+
+const FORD_RECALL_URL = "https://www.ford.com/support/recalls-details/";
+
+interface FordResultState {
+  fingerprint: string;
+  displayedVin: string;
+  mutations: number;
+  recognized: boolean;
+}
+
+interface SelectedPanelDetails {
+  title: string;
+  campaignValue: string;
+  availabilityText: string;
+}
+
+export class FordBrowserAdapter implements RecallSourceAdapter {
+  private context: BrowserContext | null = null;
+  private page: Page | null = null;
+  private lastVin = "";
+  private latestSiteFailureStatus: number | undefined;
+
+  constructor(
+    private readonly profilePath: string,
+    private readonly diagnosticsPath: string,
+    private readonly chromiumSandbox = true,
+  ) {}
+
+  async launch(): Promise<void> {
+    if (this.context && this.page && !this.page.isClosed()) {
+      if (!this.page.url().startsWith("https://www.ford.com/support/recalls")) {
+        await this.page.goto(FORD_RECALL_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      }
+      await this.page.bringToFront();
+      return;
+    }
+    await fs.mkdir(this.profilePath, { recursive: true });
+    await fs.mkdir(this.diagnosticsPath, { recursive: true });
+    const executablePath = await findInstalledBrowser();
+    this.context = await chromium.launchPersistentContext(this.profilePath, {
+      executablePath,
+      headless: false,
+      chromiumSandbox: this.chromiumSandbox,
+      viewport: null,
+      args: ["--start-maximized", "--disable-features=msEdgeSidebarV2"],
+      ignoreHTTPSErrors: false,
+    });
+    this.context.on("response", (response) => {
+      const status = response.status();
+      const resourceType = response.request().resourceType();
+      const relevantRequest = resourceType === "document"
+        || (["fetch", "xhr"].includes(resourceType) && /recall|campaign|vin/i.test(response.url()));
+      if (relevantRequest && response.url().includes("ford.com") && (status === 403 || status === 429 || status >= 500)) this.latestSiteFailureStatus = status;
+    });
+    this.page = this.context.pages()[0] ?? await this.context.newPage();
+    await this.page.goto(FORD_RECALL_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await this.page.bringToFront();
+  }
+
+  async disconnect(): Promise<void> {
+    await this.context?.close().catch(() => undefined);
+    this.context = null;
+    this.page = null;
+  }
+
+  async bringToFront(): Promise<void> { await this.requirePage().bringToFront(); }
+
+  async screenshot(filePath: string): Promise<void> {
+    const page = this.requirePage();
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await page.screenshot({ path: filePath, fullPage: true }).catch(async () => page.screenshot({ path: filePath, fullPage: false }));
+  }
+
+  async lookup(vin: string, callbacks: LookupCallbacks): Promise<RecallResult> {
+    await this.launch();
+    let page = this.requirePage();
+    this.latestSiteFailureStatus = undefined;
+    const loadedResult = await this.readResultState(page).catch(() => ({ displayedVin: "" }));
+    if (this.lastVin === vin || loadedResult.displayedVin === vin) {
+      await page.goto(FORD_RECALL_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      page = this.requirePage();
+    }
+    await this.dismissKnownOverlays(page);
+    await this.assertNoChallenge(page);
+
+    callbacks.state("Searching");
+    const input = await this.findVinInput(page);
+    await input.scrollIntoViewIfNeeded();
+    await input.click();
+    await input.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+    await input.press("Backspace");
+    await input.fill(vin);
+    if ((await input.inputValue()).trim().toUpperCase() !== vin) {
+      throw new AttentionRequiredError("The Ford VIN field did not retain the intended VIN. Automation paused.", "layout");
+    }
+
+    const previous = await this.readResultState(page);
+    await this.installMutationCounter(page);
+    const search = await this.findSearchButton(page, input);
+    await search.click();
+    callbacks.state("Waiting for result");
+    const state = await this.waitForFreshResult(page, vin, previous.fingerprint);
+    await this.assertNoChallenge(page);
+    if (this.latestSiteFailureStatus) {
+      const status = this.latestSiteFailureStatus;
+      if (status === 403 || status === 429) throw new AttentionRequiredError(`Ford returned HTTP ${status}. The run paused and will not bypass site controls.`, "blocked");
+      throw new TransientLookupError(`Ford returned HTTP ${status}.`, status);
+    }
+
+    callbacks.state("Verifying result VIN");
+    if (state.displayedVin !== vin) {
+      throw new AttentionRequiredError(`Ford displayed VIN ${state.displayedVin || "(missing)"} instead of ${vin}. Nothing was saved.`, "layout");
+    }
+    if (!state.recognized) {
+      throw new AttentionRequiredError("Ford's VIN-specific recall sections were not recognized. Nothing was saved.", "layout");
+    }
+
+    callbacks.state("Extracting");
+    const cards = await this.extractCampaignCards(page, callbacks);
+    callbacks.state("Classifying");
+    const result = classifyFordCampaignCards(vin, cards);
+    this.lastVin = vin;
+    return result;
+  }
+
+  private requirePage(): Page {
+    if (!this.page || this.page.isClosed()) throw new Error("The dedicated Ford browser is not connected.");
+    return this.page;
+  }
+
+  private async findVinInput(page: Page): Promise<Locator> {
+    const candidates = [
+      page.getByRole("textbox", { name: /^VIN$/i }),
+      page.getByLabel(/^VIN$/i),
+      page.locator('input[name*="vin" i]'),
+      page.locator('input[id*="vin" i]'),
+    ];
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      for (const candidate of candidates) {
+        const count = await candidate.count();
+        for (let index = 0; index < count; index += 1) {
+          if (await candidate.nth(index).isVisible().catch(() => false)) return candidate.nth(index);
+        }
+      }
+      await page.waitForTimeout(250);
+    }
+    throw new AttentionRequiredError("The Ford VIN field could not be found. The page may have changed.", "layout");
+  }
+
+  private async findSearchButton(page: Page, input: Locator): Promise<Locator> {
+    const form = input.locator("xpath=ancestor::form[1]");
+    if (await form.count()) {
+      const scoped = form.getByRole("button", { name: /^Search$/i });
+      const count = await scoped.count();
+      for (let index = 0; index < count; index += 1) {
+        const button = scoped.nth(index);
+        if (await button.isVisible().catch(() => false) && await button.isEnabled()) return button;
+      }
+    }
+    const buttons = page.getByRole("button", { name: /^Search$/i });
+    const count = await buttons.count();
+    for (let index = 0; index < count; index += 1) {
+      const button = buttons.nth(index);
+      if (await button.isVisible().catch(() => false) && await button.isEnabled()) return button;
+    }
+    throw new AttentionRequiredError("The Ford Search button is unavailable. The page may have changed.", "layout");
+  }
+
+  private async installMutationCounter(page: Page): Promise<void> {
+    await page.evaluate(() => {
+      const holder = window as unknown as { __fordRecallObserver?: MutationObserver; __fordRecallMutations?: number };
+      holder.__fordRecallObserver?.disconnect();
+      holder.__fordRecallMutations = 0;
+      holder.__fordRecallObserver = new MutationObserver(() => { holder.__fordRecallMutations = (holder.__fordRecallMutations ?? 0) + 1; });
+      holder.__fordRecallObserver.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
+    });
+  }
+
+  private async readResultState(page: Page): Promise<FordResultState> {
+    return page.evaluate(() => {
+      const normalize = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
+      const root = document.querySelector("#recalls-section");
+      if (!root) return { fingerprint: "", displayedVin: "", mutations: 0, recognized: false };
+      const headings = [...root.querySelectorAll("h1,h2,h3,h4,h5,h6")];
+      const recent = headings.find((element) => normalize(element.textContent).toLowerCase() === "recent recalls");
+      let vinSpecificText = normalize((root as HTMLElement).innerText);
+      const recentText = recent ? normalize((recent.parentElement as HTMLElement | null)?.innerText) : "";
+      if (recentText) {
+        const boundary = vinSpecificText.indexOf(recentText);
+        if (boundary >= 0) vinSpecificText = vinSpecificText.slice(0, boundary);
+      }
+      const vinLine = [...root.querySelectorAll("p,dt,dd")]
+        .map((element) => normalize(element.textContent))
+        .find((text) => /^VIN\s*:/i.test(text));
+      const displayedVin = vinLine?.toUpperCase().match(/[A-HJ-NPR-Z0-9]{17}/)?.[0]
+        ?? vinSpecificText.toUpperCase().match(/VIN\s*:?\s*([A-HJ-NPR-Z0-9]{17})\b/)?.[1]
+        ?? "";
+      const recognized = /Safety and Environmental Recalls/i.test(vinSpecificText)
+        || /Customer Satisfaction Programs/i.test(vinSpecificText)
+        || /no (?:safety |environmental )?recalls/i.test(vinSpecificText);
+      const holder = window as unknown as { __fordRecallMutations?: number };
+      return {
+        fingerprint: displayedVin ? vinSpecificText.slice(0, 8_000) : "",
+        displayedVin,
+        mutations: holder.__fordRecallMutations ?? 0,
+        recognized,
+      };
+    });
+  }
+
+  private async waitForFreshResult(page: Page, vin: string, previousFingerprint: string): Promise<FordResultState> {
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      try {
+        const state = await this.readResultState(page);
+        if (state.displayedVin === vin && state.recognized && state.fingerprint && state.fingerprint !== previousFingerprint) {
+          await page.waitForTimeout(500);
+          const settled = await this.readResultState(page);
+          if (settled.displayedVin === vin && settled.recognized && settled.fingerprint) return settled;
+        }
+      } catch {
+        // Ford can briefly replace the application tree while the result loads.
+      }
+      await page.waitForTimeout(250);
+    }
+    await this.assertNoChallenge(page);
+    const finalState = await this.readResultState(page).catch(() => ({ fingerprint: "", displayedVin: "", mutations: 0, recognized: false }));
+    throw new TransientLookupError(`Timed out waiting for a verified Ford result. Nothing was saved. Final page state: VIN ${finalState.displayedVin || "missing"}; recognized sections ${finalState.recognized ? "yes" : "no"}; result text ${finalState.fingerprint.length ? "present" : "missing"}.`);
+  }
+
+  private async extractCampaignCards(page: Page, callbacks: LookupCallbacks): Promise<FordCampaignCard[]> {
+    const cards: FordCampaignCard[] = [];
+    const lists = page.locator('#recalls-section [role="tablist"]:visible');
+    const listCount = await lists.count();
+    let recognizedListCount = 0;
+    for (let listIndex = 0; listIndex < listCount; listIndex += 1) {
+      const list = lists.nth(listIndex);
+      const section = await this.sectionForList(list);
+      if (!section) continue;
+      recognizedListCount += 1;
+      const cardCount = await list.locator('[role="tab"]').count();
+      callbacks.log?.(`Found ${cardCount} ${section === "safety" ? "Safety and Environmental Recall" : "Customer Satisfaction Program"} card${cardCount === 1 ? "" : "s"}.`);
+      for (let cardIndex = 0; cardIndex < cardCount; cardIndex += 1) {
+        const currentCards = list.locator('[role="tab"]');
+        if (cardIndex >= await currentCards.count()) throw new TransientLookupError("Ford changed the campaign card list while it was being processed.");
+        const card = currentCards.nth(cardIndex);
+        const controls = await card.getAttribute("aria-controls");
+        if (!controls) throw new AttentionRequiredError("A Ford campaign card is missing its details-panel reference.", "layout");
+        await card.scrollIntoViewIfNeeded();
+        await card.click();
+        const details = await this.waitForSelectedPanel(page, card, controls);
+        if (!details.campaignValue) {
+          throw new AttentionRequiredError(`Ford's selected campaign card${details.title ? ` (${details.title})` : ""} is missing its dedicated Campaign field.`, "layout");
+        }
+        cards.push({ category: section, campaignValue: details.campaignValue, availabilityText: details.availabilityText, title: details.title });
+        callbacks.log?.(`${section === "safety" ? "Safety campaign" : "CSP"} collected: ${details.title || "selected card"} → ${details.campaignValue.split("/", 1)[0].trim().toUpperCase()}`);
+      }
+    }
+    if (recognizedListCount === 0) callbacks.log?.("No selectable Ford safety or Customer Satisfaction campaign cards were found.");
+    return cards;
+  }
+
+  private async sectionForList(list: Locator): Promise<Exclude<FordCampaignCategory, "recent"> | null> {
+    return list.evaluate((element) => {
+      const normalize = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
+      const root = element.closest("#recalls-section");
+      if (!root) return null;
+      const recent = [...root.querySelectorAll("h1,h2,h3,h4,h5,h6")]
+        .find((heading) => normalize(heading.textContent).toLowerCase() === "recent recalls");
+      if (recent && !(element.compareDocumentPosition(recent) & 4)) return null;
+      let current: Element | null = element;
+      for (let depth = 0; current && depth < 4; depth += 1, current = current.parentElement) {
+        const previous = normalize(current.previousElementSibling?.textContent).toLowerCase();
+        if (previous.startsWith("safety and environmental recalls")) return "safety";
+        if (previous.startsWith("customer satisfaction programs")) return "customer-satisfaction";
+      }
+      return null;
+    });
+  }
+
+  private async waitForSelectedPanel(page: Page, card: Locator, controls: string): Promise<SelectedPanelDetails> {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      const selected = await card.getAttribute("aria-selected").catch(() => null);
+      const panels = page.locator('#recalls-section [role="tabpanel"]:visible');
+      const panelCount = await panels.count();
+      if (selected === "true" && panelCount === 1) {
+        const panel = panels.nth(0);
+        if (await panel.getAttribute("id") === controls) return this.extractSelectedPanel(panel);
+      }
+      await page.waitForTimeout(150);
+    }
+    throw new TransientLookupError("Ford did not confirm that the selected campaign card's details finished loading.");
+  }
+
+  private async extractSelectedPanel(panel: Locator): Promise<SelectedPanelDetails> {
+    return panel.evaluate((element) => {
+      const normalize = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
+      const labels = [...element.querySelectorAll("p,dt,label,div,span,strong")];
+      const campaignLabel = labels.find((candidate) => normalize(candidate.textContent).replace(/:$/, "").toLowerCase() === "campaign");
+      const campaignValue = campaignLabel ? normalize(campaignLabel.nextElementSibling?.textContent) : "";
+      const title = normalize(element.querySelector("h1,h2,h3,h4,h5,h6")?.textContent);
+      const availabilityText = [...element.querySelectorAll('[role="region"]')]
+        .filter((region) => Boolean((region as HTMLElement).offsetWidth || (region as HTMLElement).offsetHeight || region.getClientRects().length))
+        .map((region) => normalize((region as HTMLElement).innerText))
+        .join(" ");
+      return { title, campaignValue, availabilityText };
+    });
+  }
+
+  private async dismissKnownOverlays(page: Page): Promise<void> {
+    const closeButtons = page.locator('#onetrust-banner-sdk button[aria-label="Close"], #onetrust-banner-sdk button:has-text("Close")');
+    const count = await closeButtons.count();
+    for (let index = 0; index < count; index += 1) {
+      const button = closeButtons.nth(index);
+      if (await button.isVisible().catch(() => false)) {
+        await button.click().catch(() => undefined);
+        break;
+      }
+    }
+  }
+
+  private async assertNoChallenge(page: Page): Promise<void> {
+    const challengeFrame = (await Promise.all(page.frames().filter((frame) => frame !== page.mainFrame()).map(async (frame) => {
+      try {
+        const element = await frame.frameElement();
+        const [visible, box] = await Promise.all([element.isVisible(), element.boundingBox()]);
+        return isInteractiveChallengeFrame({ url: frame.url(), visible, width: box?.width ?? 0, height: box?.height ?? 0 });
+      } catch { return false; }
+    }))).some(Boolean);
+    const body = await page.locator("body").innerText().catch(() => "");
+    if (challengeFrame || /(?:verify (?:you are|that you're) human|human verification|i'm not a robot|unusual traffic|security challenge|complete the security check|checking your browser)/i.test(body)) {
+      await page.bringToFront();
+      throw new AttentionRequiredError("Human verification is required in the dedicated Ford browser. Complete it there, then choose Resume.", "captcha");
+    }
+  }
+}
