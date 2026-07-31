@@ -3,6 +3,7 @@ import {
   classifyFordCampaignCards,
   formatFordCampaigns,
   isFordAdvanceNoticeAvailability,
+  isFordLocationDialogText,
   normalizeFordCampaignCode,
   uniqueFordCodesInOrder,
 } from "../src/shared/ford";
@@ -22,6 +23,12 @@ describe("Ford campaign helpers", () => {
     expect(uniqueFordCodesInOrder(values)).toEqual(["18N03", "20M04", "25N17"]);
     expect(formatFordCampaigns(values)).toBe("18N03, 20M04, 25N17");
     expect(formatFordCampaigns([])).toBe("");
+  });
+
+  it("recognizes Ford location prompts without matching recall details", () => {
+    expect(isFordLocationDialogText("Use your location to find a dealer near you")).toBe(true);
+    expect(isFordLocationDialogText("Enter ZIP code to update your location")).toBe(true);
+    expect(isFordLocationDialogText("Recall service not available right now.")).toBe(false);
   });
 });
 

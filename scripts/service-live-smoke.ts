@@ -28,9 +28,7 @@ async function main() {
   const workbookService = new WorkbookService();
   const inspection = await workbookService.inspect(inputPath);
   const { outputPath } = await workbookService.createOutput(inputPath, root);
-  // The Codex execution sandbox cannot nest Chromium's OS sandbox. The packaged
-  // application keeps the browser sandbox enabled when launched normally.
-  const adapter = new NhtsaBrowserAdapter(path.join(root, "browser-profile"), path.join(root, "diagnostics"), false);
+  const adapter = new NhtsaBrowserAdapter(path.join(root, "browser-profile"), path.join(root, "diagnostics"));
   const states: string[] = [];
   try {
     const results = [];

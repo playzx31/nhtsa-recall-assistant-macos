@@ -118,6 +118,22 @@ export async function findInstalledBrowser(): Promise<string> {
   throw new Error("Microsoft Edge or Google Chrome is required. Install one, then choose Launch/Reconnect Browser.");
 }
 
+export function hasNoSandboxArgument(args: string[]): boolean {
+  return args.some((arg) => /^--no-sandbox(?:=|$)/i.test(arg.trim()));
+}
+
+export async function assertSandboxedBrowserLaunch(context: BrowserContext): Promise<void> {
+  const auditPage = context.pages()[0] ?? await context.newPage();
+  await auditPage.goto("chrome://version/", { waitUntil: "domcontentloaded", timeout: 10_000 });
+  const commandLine = await auditPage.locator("#command_line").innerText({ timeout: 5_000 }).catch(() => "");
+  if (!commandLine.trim()) {
+    throw new Error("The dedicated browser did not expose its launch arguments for security verification.");
+  }
+  if (hasNoSandboxArgument(commandLine.split(/\s+/))) {
+    throw new Error("The dedicated browser attempted to start with --no-sandbox. It was closed for safety. Close any older dedicated browser windows, then choose Launch / Reconnect Browser again.");
+  }
+}
+
 export class NhtsaBrowserAdapter implements RecallSourceAdapter {
   private context: BrowserContext | null = null;
   private page: Page | null = null;
@@ -127,7 +143,6 @@ export class NhtsaBrowserAdapter implements RecallSourceAdapter {
   constructor(
     private readonly profilePath: string,
     private readonly diagnosticsPath: string,
-    private readonly chromiumSandbox = true,
   ) {}
 
   async launch(): Promise<void> {
@@ -141,11 +156,19 @@ export class NhtsaBrowserAdapter implements RecallSourceAdapter {
     this.context = await chromium.launchPersistentContext(this.profilePath, {
       executablePath,
       headless: false,
-      chromiumSandbox: this.chromiumSandbox,
+      chromiumSandbox: true,
+      ignoreDefaultArgs: ["--no-sandbox"],
       viewport: null,
-      args: ["--start-maximized", "--disable-features=msEdgeSidebarV2"],
+      args: ["--start-maximized", "--disable-features=msEdgeSidebarV2", "--deny-permission-prompts"],
       ignoreHTTPSErrors: false,
     });
+    try {
+      await assertSandboxedBrowserLaunch(this.context);
+    } catch (error) {
+      await this.context.close().catch(() => undefined);
+      this.context = null;
+      throw error;
+    }
     this.context.on("response", (response) => {
       const status = response.status();
       if (response.url().includes("nhtsa.gov") && (status === 403 || status === 429 || status >= 500)) this.latestSiteFailureStatus = status;

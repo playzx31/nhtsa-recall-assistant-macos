@@ -2,10 +2,11 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { chromium, type BrowserContext, type Locator, type Page } from "playwright-core";
 import type { RecallResult } from "../../shared/contracts";
-import { classifyFordCampaignCards, type FordCampaignCard, type FordCampaignCategory } from "../../shared/ford";
+import { classifyFordCampaignCards, isFordLocationDialogText, type FordCampaignCard, type FordCampaignCategory } from "../../shared/ford";
 import {
   AttentionRequiredError,
   TransientLookupError,
+  assertSandboxedBrowserLaunch,
   findInstalledBrowser,
   isInteractiveChallengeFrame,
   type LookupCallbacks,
@@ -36,7 +37,6 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
   constructor(
     private readonly profilePath: string,
     private readonly diagnosticsPath: string,
-    private readonly chromiumSandbox = true,
   ) {}
 
   async launch(): Promise<void> {
@@ -44,6 +44,7 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
       if (!this.page.url().startsWith("https://www.ford.com/support/recalls")) {
         await this.page.goto(FORD_RECALL_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
       }
+      await this.dismissKnownOverlays(this.page);
       await this.page.bringToFront();
       return;
     }
@@ -53,11 +54,19 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
     this.context = await chromium.launchPersistentContext(this.profilePath, {
       executablePath,
       headless: false,
-      chromiumSandbox: this.chromiumSandbox,
+      chromiumSandbox: true,
+      ignoreDefaultArgs: ["--no-sandbox"],
       viewport: null,
-      args: ["--start-maximized", "--disable-features=msEdgeSidebarV2"],
+      args: ["--start-maximized", "--disable-features=msEdgeSidebarV2", "--deny-permission-prompts"],
       ignoreHTTPSErrors: false,
     });
+    try {
+      await assertSandboxedBrowserLaunch(this.context);
+    } catch (error) {
+      await this.context.close().catch(() => undefined);
+      this.context = null;
+      throw error;
+    }
     this.context.on("response", (response) => {
       const status = response.status();
       const resourceType = response.request().resourceType();
@@ -67,6 +76,7 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
     });
     this.page = this.context.pages()[0] ?? await this.context.newPage();
     await this.page.goto(FORD_RECALL_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
+    await this.dismissKnownOverlays(this.page);
     await this.page.bringToFront();
   }
 
@@ -109,10 +119,12 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
 
     const previous = await this.readResultState(page);
     await this.installMutationCounter(page);
+    await this.dismissKnownOverlays(page);
     const search = await this.findSearchButton(page, input);
     await search.click();
     callbacks.state("Waiting for result");
     const state = await this.waitForFreshResult(page, vin, previous.fingerprint);
+    await this.dismissKnownOverlays(page);
     await this.assertNoChallenge(page);
     if (this.latestSiteFailureStatus) {
       const status = this.latestSiteFailureStatus;
@@ -264,6 +276,7 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
         const controls = panelIds[cardIndex];
         const card = list.locator(`[role="tab"][aria-controls="${controls}"]`);
         if (await card.count() !== 1) throw new TransientLookupError("Ford changed the campaign card list while it was being processed.");
+        await this.dismissKnownOverlays(page);
         callbacks.log?.(`Selecting ${sectionLabel} card ${cardIndex + 1} of ${cardCount}.`);
         await card.scrollIntoViewIfNeeded();
         await card.click();
@@ -332,13 +345,35 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
   }
 
   private async dismissKnownOverlays(page: Page): Promise<void> {
-    const closeButtons = page.locator('#onetrust-banner-sdk button[aria-label="Close"], #onetrust-banner-sdk button:has-text("Close")');
-    const count = await closeButtons.count();
-    for (let index = 0; index < count; index += 1) {
-      const button = closeButtons.nth(index);
+    const cookieCloseButtons = page.locator('#onetrust-banner-sdk button[aria-label*="close" i], #onetrust-banner-sdk button:has-text("Close")');
+    for (let index = 0; index < await cookieCloseButtons.count(); index += 1) {
+      const button = cookieCloseButtons.nth(index);
       if (await button.isVisible().catch(() => false)) {
         await button.click().catch(() => undefined);
         break;
+      }
+    }
+
+    const locationDialogs = page.locator('[role="dialog"]:visible, [aria-modal="true"]:visible, [data-testid*="location" i]:visible, [class*="location-modal" i]:visible');
+    for (let index = 0; index < await locationDialogs.count(); index += 1) {
+      const dialog = locationDialogs.nth(index);
+      const text = (await dialog.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+      if (!isFordLocationDialogText(text)) continue;
+      const candidates = [
+        dialog.getByRole("button", { name: /^(?:close|dismiss|not now|no,? thanks|do not allow|don'?t allow|maybe later|skip|cancel|×)$/i }),
+        dialog.locator('button[aria-label*="close" i], button[data-testid*="close" i], button[class*="close" i], [role="button"][aria-label*="close" i]'),
+      ];
+      for (const candidate of candidates) {
+        const count = await candidate.count();
+        for (let buttonIndex = 0; buttonIndex < count; buttonIndex += 1) {
+          const button = candidate.nth(buttonIndex);
+          if (await button.isVisible().catch(() => false)) {
+            await button.click().catch(() => undefined);
+            await dialog.waitFor({ state: "hidden", timeout: 2_000 }).catch(() => undefined);
+            break;
+          }
+        }
+        if (!await dialog.isVisible().catch(() => false)) break;
       }
     }
   }

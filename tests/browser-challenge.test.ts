@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isInteractiveChallengeFrame } from "../src/main/services/browser";
+import { hasNoSandboxArgument, isInteractiveChallengeFrame } from "../src/main/services/browser";
 
 describe("visible human-verification detection", () => {
   it("ignores NHTSA's visible badge for an invisible reCAPTCHA", () => {
@@ -51,5 +51,13 @@ describe("visible human-verification detection", () => {
       width: 800,
       height: 600,
     })).toBe(false);
+  });
+});
+
+describe("dedicated browser sandbox verification", () => {
+  it("rejects only the actual no-sandbox command-line switch", () => {
+    expect(hasNoSandboxArgument(["msedge.exe", "--no-sandbox", "--start-maximized"])).toBe(true);
+    expect(hasNoSandboxArgument(["msedge.exe", "--no-sandbox=true"])).toBe(true);
+    expect(hasNoSandboxArgument(["msedge.exe", "--start-maximized", "--deny-permission-prompts"])).toBe(false);
   });
 });

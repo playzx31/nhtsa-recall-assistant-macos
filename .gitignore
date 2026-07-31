@@ -10,3 +10,4 @@ coverage/
 .npm-cache/
 .builder-cache/
 scripts/sandbox-check-profile/
+artifacts/

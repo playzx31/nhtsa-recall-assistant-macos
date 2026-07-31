@@ -10,6 +10,7 @@ Windows desktop workflow for sequential, visible NHTSA or Ford VIN campaign chec
 - Workbook replacements, settings, and progress journals use recoverable atomic writes.
 - CAPTCHA, rate controls, VIN mismatches, stale results, timeouts, and layout changes pause or retry safely.
 - Electron uses context isolation, a sandboxed renderer, no renderer Node integration, a narrow preload bridge, and schema-validated IPC.
+- Dedicated Edge/Chrome launches force the Chromium sandbox on, omit `--no-sandbox`, and verify the browser's actual command line before opening a recall site. An unsafe launch is closed and refused.
 
 ## Recall sources
 
@@ -17,6 +18,7 @@ Windows desktop workflow for sequential, visible NHTSA or Ford VIN campaign chec
 - **Ford VIN Lookup** uses Ford's public recall page, verifies the displayed VIN, clicks every VIN-specific Safety and Environmental Recall and Customer Satisfaction Program card, and reads only each selected panel's dedicated `Campaign` field.
 - Ford keeps the campaign code before `/`, writes Ford categories using `, ` separators, and never reads or clicks the general `Recent Recalls` section.
 - A Ford safety campaign is Advance Notice only when the selected panel's structured availability region says recall service or required parts are not currently available. `Recall incomplete` alone remains a normal recall.
+- Ford location/ZIP dialogs are dismissed before searching, after a result loads, and before each campaign card is selected. Browser geolocation permission prompts are denied rather than allowed to block the workflow.
 
 The workbook must contain `VIN`, `Recalls`, and `Advance Notice`. Ford mode additionally requires `Customer Satisfaction`. Headers are trimmed, matched case-insensitively, and may appear within the first 25 worksheet rows.
 

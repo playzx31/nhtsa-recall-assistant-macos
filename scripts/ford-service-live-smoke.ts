@@ -29,9 +29,7 @@ async function main() {
   const workbookService = new WorkbookService();
   const inspection = await workbookService.inspect(inputPath);
   const { outputPath } = await workbookService.createOutput(inputPath, root);
-  // Codex's nested-browser smoke environment cannot use Chromium's OS sandbox.
-  // Normal packaged application launches keep chromiumSandbox enabled.
-  const adapter = new FordBrowserAdapter(path.join(root, `browser-profile-${Date.now()}`), path.join(root, "diagnostics"), false);
+  const adapter = new FordBrowserAdapter(path.join(root, `browser-profile-${Date.now()}`), path.join(root, "diagnostics"));
   const states: string[] = [];
   const logs: string[] = [];
   try {

@@ -18,6 +18,8 @@ if (!singleInstance) app.quit();
 let mainWindow: BrowserWindow | null = null;
 let settingsStore: SettingsStore;
 let jobEngine: JobEngine;
+let sourcesToDisconnect: Array<{ disconnect(): Promise<void> }> = [];
+let browserShutdownStarted = false;
 
 const pacingSchema = z.object({ mode: z.enum(["safe", "custom"]), delaySeconds: z.number().int().min(5).max(300) });
 const settingsSchema = z.object({
@@ -133,6 +135,7 @@ app.whenReady().then(async () => {
     nhtsa: createRecallSource("nhtsa", path.join(userData, "browser-profile"), path.join(userData, "diagnostics")),
     ford: createRecallSource("ford", path.join(userData, "ford-browser-profile"), path.join(userData, "diagnostics")),
   };
+  sourcesToDisconnect = Object.values(sources);
   jobEngine = new JobEngine({
     workbook,
     journals: new JournalStore(userData),
@@ -171,3 +174,11 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => app.quit());
+
+app.on("before-quit", (event) => {
+  if (browserShutdownStarted || sourcesToDisconnect.length === 0) return;
+  event.preventDefault();
+  browserShutdownStarted = true;
+  void Promise.allSettled(sourcesToDisconnect.map((source) => source.disconnect()))
+    .finally(() => app.quit());
+});
