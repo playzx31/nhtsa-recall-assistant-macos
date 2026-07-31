@@ -6,7 +6,7 @@ const { chromium } = require("playwright-core");
   const vin = "2FMPK4G93HBC32473";
   const root = "C:\\Users\\Kenne\\Documents\\Codex\\2026-07-29\\i-have-enough-information-to-write\\work";
   const context = await chromium.launchPersistentContext(path.join(root, "live-result-profile"), {
-    executablePath: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    executablePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     headless: false,
     viewport: { width: 1400, height: 1000 },
   });

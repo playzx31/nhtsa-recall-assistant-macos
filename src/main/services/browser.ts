@@ -99,23 +99,22 @@ export function isInteractiveChallengeFrame(frame: ChallengeFrameState): boolean
   return recaptchaDialog || recaptchaCheckbox || hcaptcha || cloudflare;
 }
 
-function possibleBrowserPaths(): string[] {
+export function possibleChromePaths(): string[] {
   const local = process.env.LOCALAPPDATA ?? "";
-  return [
-    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-    path.join(local, "Microsoft", "Edge", "Application", "msedge.exe"),
-    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+  const programFiles = process.env.ProgramFiles ?? "C:\\Program Files";
+  const programFilesX86 = process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
+  return [...new Set([
+    path.join(programFiles, "Google", "Chrome", "Application", "chrome.exe"),
+    path.join(programFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
     path.join(local, "Google", "Chrome", "Application", "chrome.exe"),
-  ];
+  ].filter(Boolean))];
 }
 
-export async function findInstalledBrowser(): Promise<string> {
-  for (const candidate of possibleBrowserPaths()) {
+export async function findInstalledChrome(): Promise<string> {
+  for (const candidate of possibleChromePaths()) {
     if (candidate && await fs.access(candidate).then(() => true).catch(() => false)) return candidate;
   }
-  throw new Error("Microsoft Edge or Google Chrome is required. Install one, then choose Launch/Reconnect Browser.");
+  throw new Error("Google Chrome could not be found. Please install Google Chrome before running NHTSA Recall Assistant.");
 }
 
 export function hasNoSandboxArgument(args: string[]): boolean {
@@ -131,6 +130,29 @@ export async function assertSandboxedBrowserLaunch(context: BrowserContext): Pro
   }
   if (hasNoSandboxArgument(commandLine.split(/\s+/))) {
     throw new Error("The dedicated browser attempted to start with --no-sandbox. It was closed for safety. Close any older dedicated browser windows, then choose Launch / Reconnect Browser again.");
+  }
+}
+
+export async function launchDedicatedChromeContext(profilePath: string): Promise<BrowserContext> {
+  await fs.mkdir(profilePath, { recursive: true });
+  const executablePath = await findInstalledChrome();
+  // This dedicated persistent profile retains site state without locking or
+  // modifying the user's everyday Chrome profile.
+  const context = await chromium.launchPersistentContext(profilePath, {
+    executablePath,
+    headless: false,
+    chromiumSandbox: true,
+    ignoreDefaultArgs: ["--no-sandbox"],
+    viewport: null,
+    args: ["--start-maximized"],
+    ignoreHTTPSErrors: false,
+  });
+  try {
+    await assertSandboxedBrowserLaunch(context);
+    return context;
+  } catch (error) {
+    await context.close().catch(() => undefined);
+    throw error;
   }
 }
 
@@ -152,23 +174,7 @@ export class NhtsaBrowserAdapter implements RecallSourceAdapter {
     }
     await fs.mkdir(this.profilePath, { recursive: true });
     await fs.mkdir(this.diagnosticsPath, { recursive: true });
-    const executablePath = await findInstalledBrowser();
-    this.context = await chromium.launchPersistentContext(this.profilePath, {
-      executablePath,
-      headless: false,
-      chromiumSandbox: true,
-      ignoreDefaultArgs: ["--no-sandbox"],
-      viewport: null,
-      args: ["--start-maximized", "--disable-features=msEdgeSidebarV2", "--deny-permission-prompts"],
-      ignoreHTTPSErrors: false,
-    });
-    try {
-      await assertSandboxedBrowserLaunch(this.context);
-    } catch (error) {
-      await this.context.close().catch(() => undefined);
-      this.context = null;
-      throw error;
-    }
+    this.context = await launchDedicatedChromeContext(this.profilePath);
     this.context.on("response", (response) => {
       const status = response.status();
       if (response.url().includes("nhtsa.gov") && (status === 403 || status === 429 || status >= 500)) this.latestSiteFailureStatus = status;

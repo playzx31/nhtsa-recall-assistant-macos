@@ -4,6 +4,8 @@ import {
   formatFordCampaigns,
   isFordAdvanceNoticeAvailability,
   isFordLocationDialogText,
+  isFordTroubleshootingText,
+  isVerifiedFreshFordResult,
   normalizeFordCampaignCode,
   shouldRefreshFordLookupPage,
   uniqueFordCodesInOrder,
@@ -30,6 +32,18 @@ describe("Ford campaign helpers", () => {
     expect(isFordLocationDialogText("Use your location to find a dealer near you")).toBe(true);
     expect(isFordLocationDialogText("Enter ZIP code to update your location")).toBe(true);
     expect(isFordLocationDialogText("Recall service not available right now.")).toBe(false);
+  });
+
+  it("recognizes Ford's temporary troubleshooting state without matching normal results", () => {
+    expect(isFordTroubleshootingText("We're having trouble processing your request. Please try again later.")).toBe(true);
+    expect(isFordTroubleshootingText("Safety and Environmental Recalls 26S28 Recall incomplete")).toBe(false);
+  });
+
+  it("accepts an exact matching Ford result after a verified DOM update", () => {
+    const vin = "2FMPK4G93HBC32473";
+    expect(isVerifiedFreshFordResult(vin, vin, true, "same result", "same result", 4)).toBe(true);
+    expect(isVerifiedFreshFordResult(vin, "1FTFX1EF7HKE23408", true, "new result", "old result", 4)).toBe(false);
+    expect(isVerifiedFreshFordResult(vin, vin, true, "same result", "same result", 0)).toBe(false);
   });
 
   it("refreshes before every Ford VIN after the first lookup", () => {

@@ -38,6 +38,25 @@ export function isFordLocationDialogText(value: string): boolean {
   return /(?:use|share|allow|choose|enter|confirm|update|detect|find).{0,60}(?:location|zip|postal)|(?:location|zip|postal).{0,60}(?:dealer|near you|use|share|allow|choose|enter|confirm|update|detect|find)/i.test(text);
 }
 
+export function isFordTroubleshootingText(value: string): boolean {
+  const normalized = value.replace(/\s+/g, " ").trim();
+  return /(?:we(?:'|’)re having trouble|we are having trouble|something went wrong|temporarily unavailable|unable to (?:process|complete) (?:your )?request|please try again later|troubleshooting)/i.test(normalized);
+}
+
+export function isVerifiedFreshFordResult(
+  expectedVin: string,
+  displayedVin: string,
+  recognized: boolean,
+  fingerprint: string,
+  previousFingerprint: string,
+  mutations: number,
+): boolean {
+  return displayedVin === expectedVin
+    && recognized
+    && fingerprint.length > 0
+    && (fingerprint !== previousFingerprint || mutations > 0);
+}
+
 export function shouldRefreshFordLookupPage(lastCompletedVin: string, displayedVin: string): boolean {
   return Boolean(lastCompletedVin.trim() || displayedVin.trim());
 }

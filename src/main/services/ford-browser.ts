@@ -1,10 +1,12 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { chromium, type BrowserContext, type Locator, type Page } from "playwright-core";
+import { type BrowserContext, type Locator, type Page } from "playwright-core";
 import type { RecallResult } from "../../shared/contracts";
 import {
   classifyFordCampaignCards,
   isFordLocationDialogText,
+  isFordTroubleshootingText,
+  isVerifiedFreshFordResult,
   shouldRefreshFordLookupPage,
   type FordCampaignCard,
   type FordCampaignCategory,
@@ -12,9 +14,8 @@ import {
 import {
   AttentionRequiredError,
   TransientLookupError,
-  assertSandboxedBrowserLaunch,
-  findInstalledBrowser,
   isInteractiveChallengeFrame,
+  launchDedicatedChromeContext,
   type LookupCallbacks,
   type RecallSourceAdapter,
 } from "./browser";
@@ -26,6 +27,7 @@ interface FordResultState {
   displayedVin: string;
   mutations: number;
   recognized: boolean;
+  bodyText: string;
 }
 
 interface SelectedPanelDetails {
@@ -56,23 +58,9 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
     }
     await fs.mkdir(this.profilePath, { recursive: true });
     await fs.mkdir(this.diagnosticsPath, { recursive: true });
-    const executablePath = await findInstalledBrowser();
-    this.context = await chromium.launchPersistentContext(this.profilePath, {
-      executablePath,
-      headless: false,
-      chromiumSandbox: true,
-      ignoreDefaultArgs: ["--no-sandbox"],
-      viewport: null,
-      args: ["--start-maximized", "--disable-features=msEdgeSidebarV2", "--deny-permission-prompts"],
-      ignoreHTTPSErrors: false,
-    });
-    try {
-      await assertSandboxedBrowserLaunch(this.context);
-    } catch (error) {
-      await this.context.close().catch(() => undefined);
-      this.context = null;
-      throw error;
-    }
+    // One visible Chrome context is reused for the entire VIN batch. Its
+    // dedicated profile retains Ford cookies and the user's location choice.
+    this.context = await launchDedicatedChromeContext(this.profilePath);
     this.context.on("response", (response) => {
       const status = response.status();
       const resourceType = response.request().resourceType();
@@ -109,6 +97,7 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
       page = await this.refreshFordPage(page, vin, callbacks, false);
     }
     await this.dismissKnownOverlays(page);
+    await this.assertLocationChoiceComplete(page);
     await this.assertNoChallenge(page);
 
     callbacks.state("Searching");
@@ -116,19 +105,27 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
     callbacks.state("Waiting for result");
     let state: FordResultState;
     try {
-      state = await this.waitForFreshResult(page, vin, previousFingerprint, 25_000);
+      state = await this.waitForFreshResult(page, vin, previousFingerprint, 45_000);
     } catch (error) {
       if (!(error instanceof TransientLookupError)) throw error;
       callbacks.state("Retry waiting");
       callbacks.log?.(`Ford did not update for VIN ${vin}. Cooling down, refreshing, and retrying this VIN once.`);
       await page.waitForTimeout(10_000);
-      page = await this.refreshFordPage(page, vin, callbacks, true);
-      callbacks.state("Searching");
-      previousFingerprint = await this.enterAndSubmitVin(page, vin);
-      callbacks.state("Waiting for result");
-      state = await this.waitForFreshResult(page, vin, previousFingerprint);
+      const lateState = await this.readResultState(page).catch(() => null);
+      if (lateState && isVerifiedFreshFordResult(vin, lateState.displayedVin, lateState.recognized, lateState.fingerprint, previousFingerprint, lateState.mutations)) {
+        callbacks.log?.(`Ford's delayed result for VIN ${vin} finished loading during the cooldown and was verified without another submission.`);
+        state = lateState;
+      } else {
+        page = await this.refreshFordPage(page, vin, callbacks, true);
+        await this.assertLocationChoiceComplete(page);
+        callbacks.state("Searching");
+        previousFingerprint = await this.enterAndSubmitVin(page, vin);
+        callbacks.state("Waiting for result");
+        state = await this.waitForFreshResult(page, vin, previousFingerprint);
+      }
     }
     await this.dismissKnownOverlays(page);
+    await this.assertLocationChoiceComplete(page);
     await this.assertNoChallenge(page);
     if (this.latestSiteFailureStatus) {
       const status = this.latestSiteFailureStatus;
@@ -185,12 +182,15 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
     if ((await input.inputValue()).trim().toUpperCase() !== vin) {
       throw new AttentionRequiredError("The Ford VIN field did not retain the intended VIN. Automation paused.", "layout");
     }
-    await page.waitForTimeout(250);
+    // Ford commits part of its form state on blur. Tab away and allow the
+    // visible validation state to settle before clicking Search.
+    await input.press("Tab");
+    await page.waitForTimeout(800);
     const previous = await this.readResultState(page);
     await this.installMutationCounter(page);
     await this.dismissKnownOverlays(page);
     const search = await this.findSearchButton(page, input);
-    await search.click();
+    await search.click({ delay: 120 });
     return previous.fingerprint;
   }
 
@@ -246,8 +246,9 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
   private async readResultState(page: Page): Promise<FordResultState> {
     return page.evaluate(() => {
       const normalize = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ").trim();
+      const bodyText = normalize(document.body.innerText);
       const root = document.querySelector("#recalls-section");
-      if (!root) return { fingerprint: "", displayedVin: "", mutations: 0, recognized: false };
+      if (!root) return { fingerprint: "", displayedVin: "", mutations: 0, recognized: false, bodyText };
       const headings = [...root.querySelectorAll("h1,h2,h3,h4,h5,h6")];
       const recent = headings.find((element) => normalize(element.textContent).toLowerCase() === "recent recalls");
       let vinSpecificText = normalize((root as HTMLElement).innerText);
@@ -271,6 +272,7 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
         displayedVin,
         mutations: holder.__fordRecallMutations ?? 0,
         recognized,
+        bodyText,
       };
     });
   }
@@ -280,18 +282,25 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
     while (Date.now() < deadline) {
       try {
         const state = await this.readResultState(page);
-        if (state.displayedVin === vin && state.recognized && state.fingerprint && state.fingerprint !== previousFingerprint) {
+        if (isFordTroubleshootingText(state.bodyText)) {
+          throw new TransientLookupError("Ford displayed its temporary troubleshooting page. The same Chrome session will cool down and retry this VIN once.");
+        }
+        if (isVerifiedFreshFordResult(vin, state.displayedVin, state.recognized, state.fingerprint, previousFingerprint, state.mutations)) {
           await page.waitForTimeout(500);
           const settled = await this.readResultState(page);
           if (settled.displayedVin === vin && settled.recognized && settled.fingerprint) return settled;
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof TransientLookupError) throw error;
         // Ford can briefly replace the application tree while the result loads.
       }
       await page.waitForTimeout(250);
     }
     await this.assertNoChallenge(page);
-    const finalState = await this.readResultState(page).catch(() => ({ fingerprint: "", displayedVin: "", mutations: 0, recognized: false }));
+    const finalState = await this.readResultState(page).catch(() => ({ fingerprint: "", displayedVin: "", mutations: 0, recognized: false, bodyText: "" }));
+    if (isFordTroubleshootingText(finalState.bodyText)) {
+      throw new TransientLookupError("Ford displayed its temporary troubleshooting page. Nothing was saved for this VIN.");
+    }
     throw new TransientLookupError(`Timed out waiting for a verified Ford result. Nothing was saved. Final page state: VIN ${finalState.displayedVin || "missing"}; recognized sections ${finalState.recognized ? "yes" : "no"}; result text ${finalState.fingerprint.length ? "present" : "missing"}.`);
   }
 
@@ -395,27 +404,17 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
       }
     }
 
-    const locationDialogs = page.locator('[role="dialog"]:visible, [aria-modal="true"]:visible, [data-testid*="location" i]:visible, [class*="location-modal" i]:visible');
-    for (let index = 0; index < await locationDialogs.count(); index += 1) {
-      const dialog = locationDialogs.nth(index);
-      const text = (await dialog.innerText().catch(() => "")).replace(/\s+/g, " ").trim();
+    // Ford's location request is intentionally left untouched. The user can
+    // choose Allow once and the dedicated Chrome profile will remember it.
+  }
+
+  private async assertLocationChoiceComplete(page: Page): Promise<void> {
+    const dialogs = page.locator('[role="dialog"]:visible, [aria-modal="true"]:visible, [data-testid*="location" i]:visible, [class*="location-modal" i]:visible');
+    for (let index = 0; index < await dialogs.count(); index += 1) {
+      const text = (await dialogs.nth(index).innerText().catch(() => "")).replace(/\s+/g, " ").trim();
       if (!isFordLocationDialogText(text)) continue;
-      const candidates = [
-        dialog.getByRole("button", { name: /^(?:close|dismiss|not now|no,? thanks|do not allow|don'?t allow|maybe later|skip|cancel|×)$/i }),
-        dialog.locator('button[aria-label*="close" i], button[data-testid*="close" i], button[class*="close" i], [role="button"][aria-label*="close" i]'),
-      ];
-      for (const candidate of candidates) {
-        const count = await candidate.count();
-        for (let buttonIndex = 0; buttonIndex < count; buttonIndex += 1) {
-          const button = candidate.nth(buttonIndex);
-          if (await button.isVisible().catch(() => false)) {
-            await button.click().catch(() => undefined);
-            await dialog.waitFor({ state: "hidden", timeout: 2_000 }).catch(() => undefined);
-            break;
-          }
-        }
-        if (!await dialog.isVisible().catch(() => false)) break;
-      }
+      await page.bringToFront();
+      throw new AttentionRequiredError("Ford is requesting a location choice in Chrome. Choose Allow or finish the visible location prompt once, then choose Resume. The dedicated Chrome profile will remember your choice.", "layout");
     }
   }
 

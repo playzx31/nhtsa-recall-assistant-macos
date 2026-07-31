@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasNoSandboxArgument, isInteractiveChallengeFrame } from "../src/main/services/browser";
+import { hasNoSandboxArgument, isInteractiveChallengeFrame, possibleChromePaths } from "../src/main/services/browser";
 
 describe("visible human-verification detection", () => {
   it("ignores NHTSA's visible badge for an invisible reCAPTCHA", () => {
@@ -56,8 +56,15 @@ describe("visible human-verification detection", () => {
 
 describe("dedicated browser sandbox verification", () => {
   it("rejects only the actual no-sandbox command-line switch", () => {
-    expect(hasNoSandboxArgument(["msedge.exe", "--no-sandbox", "--start-maximized"])).toBe(true);
-    expect(hasNoSandboxArgument(["msedge.exe", "--no-sandbox=true"])).toBe(true);
-    expect(hasNoSandboxArgument(["msedge.exe", "--start-maximized", "--deny-permission-prompts"])).toBe(false);
+    expect(hasNoSandboxArgument(["chrome.exe", "--no-sandbox", "--start-maximized"])).toBe(true);
+    expect(hasNoSandboxArgument(["chrome.exe", "--no-sandbox=true"])).toBe(true);
+    expect(hasNoSandboxArgument(["chrome.exe", "--start-maximized"])).toBe(false);
+  });
+
+  it("contains only Google Chrome candidates and no Edge fallback", () => {
+    const candidates = possibleChromePaths();
+    expect(candidates.length).toBeGreaterThanOrEqual(2);
+    expect(candidates.every((candidate) => /Google[\\/]Chrome[\\/]Application[\\/]chrome\.exe$/i.test(candidate))).toBe(true);
+    expect(candidates.some((candidate) => /msedge|Microsoft[\\/]Edge/i.test(candidate))).toBe(false);
   });
 });

@@ -7,7 +7,7 @@ const { chromium } = require("playwright-core");
   const profile = path.join(root, "live-browser-smoke-profile");
   const output = path.join(root, "live-browser-smoke.json");
   const screenshot = path.join(root, "live-browser-smoke.png");
-  const executablePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+  const executablePath = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
   const context = await chromium.launchPersistentContext(profile, { executablePath, headless: false, viewport: { width: 1280, height: 900 } });
   try {
     const page = context.pages()[0] || await context.newPage();

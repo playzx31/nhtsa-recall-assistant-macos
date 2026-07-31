@@ -182,7 +182,7 @@ export function App() {
         <aside className="side-stack">
           <section className="panel browser-panel">
             <div className="section-heading compact"><div><span className="eyebrow">2 · Connect</span><h2>Visible browser</h2></div><MonitorUp size={18} /></div>
-            <div className="browser-status"><div className="edge-logo">e</div><div><strong>Dedicated Edge / Chrome profile</strong><span>{settings.recallSource === "ford" ? "Ford" : "NHTSA"} stays visible and separate from your normal browsing.</span></div></div>
+            <div className="browser-status"><div className="chrome-logo">C</div><div><strong>Dedicated Google Chrome profile</strong><span>{settings.recallSource === "ford" ? "Ford" : "NHTSA"} stays visible and separate from your normal browsing.</span></div></div>
             <button className="button secondary full" disabled={busy} onClick={() => void launchBrowser()}><ExternalLink size={15} /> Launch / Reconnect Browser</button>
             <div className="safety-line"><Wifi size={14} /><span>No headless mode · no parallel searches</span></div>
           </section>

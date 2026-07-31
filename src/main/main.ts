@@ -132,8 +132,8 @@ app.whenReady().then(async () => {
   settingsStore = new SettingsStore(userData);
   const workbook = new WorkbookService();
   const sources = {
-    nhtsa: createRecallSource("nhtsa", path.join(userData, "browser-profile"), path.join(userData, "diagnostics")),
-    ford: createRecallSource("ford", path.join(userData, "ford-browser-profile"), path.join(userData, "diagnostics")),
+    nhtsa: createRecallSource("nhtsa", path.join(userData, "chrome-profile-nhtsa"), path.join(userData, "diagnostics")),
+    ford: createRecallSource("ford", path.join(userData, "chrome-profile-ford"), path.join(userData, "diagnostics")),
   };
   sourcesToDisconnect = Object.values(sources);
   jobEngine = new JobEngine({
