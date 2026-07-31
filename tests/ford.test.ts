@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyFordCampaignCards,
+  fordVinTransitionMode,
   formatFordCampaigns,
   isFordAdvanceNoticeAvailability,
   isFordLocationDialogText,
   isFordTroubleshootingText,
+  isVerifiedFordResult,
   isVerifiedFreshFordResult,
+  normalizeFordVin,
   normalizeFordCampaignCode,
-  shouldRefreshFordLookupPage,
   uniqueFordCodesInOrder,
 } from "../src/shared/ford";
 
@@ -46,10 +48,17 @@ describe("Ford campaign helpers", () => {
     expect(isVerifiedFreshFordResult(vin, vin, true, "same result", "same result", 0)).toBe(false);
   });
 
-  it("refreshes before every Ford VIN after the first lookup", () => {
-    expect(shouldRefreshFordLookupPage("", "")).toBe(false);
-    expect(shouldRefreshFordLookupPage("1FTFW1E5XPKG15429", "")).toBe(true);
-    expect(shouldRefreshFordLookupPage("", "1FTFW1E5XPKG15429")).toBe(true);
+  it("normalizes VIN evidence before safety comparisons", () => {
+    const vin = "2FMPK4G93HBC32473";
+    expect(normalizeFordVin(`  ${vin.toLowerCase()}\n`)).toBe(vin);
+    expect(isVerifiedFordResult(vin, ` ${vin.toLowerCase()} `, true, "VIN-specific Ford result")).toBe(true);
+    expect(isVerifiedFordResult(vin, "1FTFX1EF7HKE23408", true, "VIN-specific Ford result")).toBe(false);
+  });
+
+  it("keeps the first VIN on normal Search and marks every later VIN for post-Search refresh", () => {
+    expect(fordVinTransitionMode("", "")).toBe("initial");
+    expect(fordVinTransitionMode("1FTFW1E5XPKG15429", "")).toBe("subsequent");
+    expect(fordVinTransitionMode("", "1FTFW1E5XPKG15429")).toBe("subsequent");
   });
 });
 

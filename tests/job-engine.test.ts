@@ -50,6 +50,31 @@ async function until(engine: JobEngine, predicate: (snapshot: JobSnapshot) => bo
 }
 
 describe("job engine reliability", () => {
+  it("stops after the current verified VIN without starting the next row", async () => {
+    const root = await tempDir();
+    let releaseFirst!: () => void;
+    const firstCanFinish = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const source = new FakeSource(async (vin) => {
+      if (vin === vin1) await firstCanFinish;
+      return clear(vin);
+    });
+    const workbook = new FakeWorkbook(root, [
+      { row: 2, vin: vin1, rawVin: vin1 },
+      { row: 3, vin: vin2, rawVin: vin2 },
+    ]);
+    const engine = new JobEngine({ workbook: workbook as unknown as WorkbookService, journals: new JournalStore(root), source, diagnosticsPath: root, emit: () => undefined, alert: () => undefined, isOnline: () => true, delay: async () => undefined });
+    await engine.initialize();
+    await engine.start({ ...request, outputDirectory: root });
+    await until(engine, () => source.calls.length === 1);
+    const stopping = await engine.stopAfterCurrent();
+    expect(stopping.status).toBe("stopping");
+    releaseFirst();
+    const stopped = await until(engine, (snapshot) => snapshot.status === "paused");
+    expect(source.calls).toEqual([vin1]);
+    expect(stopped.counts.processed).toBe(1);
+    expect(stopped.counts.remaining).toBe(1);
+  });
+
   it("retries timeouts with cooldowns and saves only the verified attempt", async () => {
     const root = await tempDir();
     const source = new FakeSource(async (vin, attempt) => {

@@ -9,6 +9,12 @@ export interface FordCampaignCard {
   title?: string;
 }
 
+export type FordVinTransitionMode = "initial" | "subsequent";
+
+export function normalizeFordVin(value: unknown): string {
+  return String(value ?? "").trim().toUpperCase();
+}
+
 export function normalizeFordCampaignCode(value: string): string {
   const firstComponent = value.trim().toUpperCase().split("/", 1)[0]
     .replace(/^[^A-Z0-9]+|[^A-Z0-9-]+$/g, "")
@@ -51,14 +57,20 @@ export function isVerifiedFreshFordResult(
   previousFingerprint: string,
   mutations: number,
 ): boolean {
-  return displayedVin === expectedVin
+  return normalizeFordVin(displayedVin) === normalizeFordVin(expectedVin)
     && recognized
     && fingerprint.length > 0
     && (fingerprint !== previousFingerprint || mutations > 0);
 }
 
-export function shouldRefreshFordLookupPage(lastCompletedVin: string, displayedVin: string): boolean {
-  return Boolean(lastCompletedVin.trim() || displayedVin.trim());
+export function isVerifiedFordResult(expectedVin: string, displayedVin: string, recognized: boolean, fingerprint: string): boolean {
+  return normalizeFordVin(displayedVin) === normalizeFordVin(expectedVin)
+    && recognized
+    && fingerprint.length > 0;
+}
+
+export function fordVinTransitionMode(lastCompletedVin: string, displayedVin: string): FordVinTransitionMode {
+  return normalizeFordVin(lastCompletedVin) || normalizeFordVin(displayedVin) ? "subsequent" : "initial";
 }
 
 export function isFordAdvanceNoticeAvailability(value: string): boolean {

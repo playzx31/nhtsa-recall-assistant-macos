@@ -4,14 +4,20 @@ import ExcelJS from "exceljs";
 import { FordBrowserAdapter } from "../src/main/services/ford-browser";
 import { WorkbookService } from "../src/main/services/workbook";
 
-const root = path.resolve(process.cwd(), "..", "ford-service-live-smoke-v114");
-const allVins = ["1FTFX1EF7HKE23408", "2FMPK4G93HBC32473", "1FTFW1E5XPKG15429"];
+const root = path.resolve(process.cwd(), "..", "ford-service-live-smoke-v116");
+const allVins = [
+  "1FTFX1EF7HKE23408",
+  "2FMPK4G93HBC32473",
+  "1FTFW1E5XPKG15429",
+  "2FMPK4G95HBC32474",
+  "1FADP3E22EL399966",
+];
 const requestedLimit = Number(process.env.FORD_SMOKE_LIMIT ?? allVins.length);
 const vins = allVins.slice(0, Math.min(allVins.length, Math.max(1, Number.isFinite(requestedLimit) ? requestedLimit : allVins.length)));
 
 async function main() {
   await fs.mkdir(root, { recursive: true });
-  const inputPath = path.join(root, "ford-two-vin-input.xlsx");
+  const inputPath = path.join(root, "ford-sequential-vin-input.xlsx");
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet("Inventory");
   sheet.columns = [
@@ -77,10 +83,21 @@ async function main() {
     if (!results[0].customerSatisfaction?.includes("26N04")) throw new Error(`Expected selected CSP campaign 26N04: ${JSON.stringify(results[0])}`);
     if (results[0].openRecalls.includes("26N04")) throw new Error("Remedy-text code 26N04 leaked into Recalls.");
     if (results[1] && (!results[1].advanceNotices.includes("25S87") || results[1].openRecalls.includes("25S87"))) throw new Error(`Expected 25S87 only in Advance Notice: ${JSON.stringify(results[1])}`);
-    for (const vin of vins.slice(1)) {
-      if (!logs.some((message) => message.includes(`Refreshing Ford before VIN ${vin}`))) throw new Error(`${vin} did not trigger the required Ford page refresh.`);
+    if (logs.some((message) => message.includes(`Search submitted for VIN ${vins[0]}. Refreshing Ford now`))) {
+      throw new Error("The first VIN incorrectly used the subsequent-VIN refresh workflow.");
     }
-    if (logs.filter((message) => message.includes("Ford refresh completed.")).length < vins.length - 1) throw new Error("Ford refresh was not verified before every subsequent VIN.");
+    for (const vin of vins.slice(1)) {
+      const entered = logs.findIndex((message) => message.includes(`Ford VIN input verified: ${vin}`));
+      const searched = logs.findIndex((message) => message.includes(`Ford Search submitted for VIN ${vin}`));
+      const refreshed = logs.findIndex((message) => message.includes(`Search submitted for VIN ${vin}. Refreshing Ford now`));
+      const verified = logs.findIndex((message) => message.includes(`Ford VIN verified after refresh: ${vin}`));
+      if (!(entered >= 0 && searched > entered && refreshed > searched && verified > refreshed)) {
+        throw new Error(`${vin} did not follow input -> Search -> refresh -> verify in order.`);
+      }
+    }
+    if (logs.filter((message) => message.includes("Ford post-Search refresh completed for VIN")).length < vins.length - 1) {
+      throw new Error("Ford post-Search refresh was not completed for every subsequent VIN.");
+    }
     await adapter.disconnect();
     const reopened = new FordBrowserAdapter(profilePath, path.join(root, "diagnostics"));
     try {

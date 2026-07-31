@@ -4,10 +4,12 @@ import { type BrowserContext, type Locator, type Page } from "playwright-core";
 import type { RecallResult } from "../../shared/contracts";
 import {
   classifyFordCampaignCards,
+  fordVinTransitionMode,
   isFordLocationDialogText,
   isFordTroubleshootingText,
+  isVerifiedFordResult,
   isVerifiedFreshFordResult,
-  shouldRefreshFordLookupPage,
+  normalizeFordVin,
   type FordCampaignCard,
   type FordCampaignCategory,
 } from "../../shared/ford";
@@ -21,6 +23,8 @@ import {
 } from "./browser";
 
 const FORD_RECALL_URL = "https://www.ford.com/support/recalls-details/";
+const MAX_VIN_TRANSITION_ATTEMPTS = 3;
+const POST_SEARCH_SYNC_TIMEOUT_MS = 2_500;
 
 interface FordResultState {
   fingerprint: string;
@@ -34,6 +38,12 @@ interface SelectedPanelDetails {
   title: string;
   campaignValue: string;
   availabilityText: string;
+}
+
+class FordVinMismatchError extends Error {
+  constructor(readonly expectedVin: string, readonly actualVin: string) {
+    super(`Ford displayed VIN ${actualVin || "(missing)"} instead of ${expectedVin}.`);
+  }
 }
 
 export class FordBrowserAdapter implements RecallSourceAdapter {
@@ -90,38 +100,37 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
 
   async lookup(vin: string, callbacks: LookupCallbacks): Promise<RecallResult> {
     await this.launch();
-    let page = this.requirePage();
+    const page = this.requirePage();
     this.latestSiteFailureStatus = undefined;
     const loadedResult = await this.readResultState(page).catch(() => ({ displayedVin: "" }));
-    if (shouldRefreshFordLookupPage(this.lastVin, loadedResult.displayedVin)) {
-      page = await this.refreshFordPage(page, vin, callbacks, false);
-    }
+    const transitionMode = fordVinTransitionMode(this.lastVin, loadedResult.displayedVin);
     await this.dismissKnownOverlays(page);
     await this.assertLocationChoiceComplete(page);
     await this.assertNoChallenge(page);
 
-    callbacks.state("Searching");
-    let previousFingerprint = await this.enterAndSubmitVin(page, vin);
-    callbacks.state("Waiting for result");
     let state: FordResultState;
-    try {
-      state = await this.waitForFreshResult(page, vin, previousFingerprint, 45_000);
-    } catch (error) {
-      if (!(error instanceof TransientLookupError)) throw error;
-      callbacks.state("Retry waiting");
-      callbacks.log?.(`Ford did not update for VIN ${vin}. Cooling down, refreshing, and retrying this VIN once.`);
-      await page.waitForTimeout(10_000);
-      const lateState = await this.readResultState(page).catch(() => null);
-      if (lateState && isVerifiedFreshFordResult(vin, lateState.displayedVin, lateState.recognized, lateState.fingerprint, previousFingerprint, lateState.mutations)) {
-        callbacks.log?.(`Ford's delayed result for VIN ${vin} finished loading during the cooldown and was verified without another submission.`);
-        state = lateState;
-      } else {
-        page = await this.refreshFordPage(page, vin, callbacks, true);
-        await this.assertLocationChoiceComplete(page);
-        callbacks.state("Searching");
-        previousFingerprint = await this.enterAndSubmitVin(page, vin);
-        callbacks.state("Waiting for result");
-        state = await this.waitForFreshResult(page, vin, previousFingerprint);
+    if (transitionMode === "subsequent") {
+      callbacks.log?.(`Preparing next Ford VIN: ${vin}. Search will be submitted before the required refresh.`);
+      state = await this.transitionToNextVin(page, vin, callbacks);
+    } else {
+      callbacks.log?.(`Processing first Ford VIN: ${vin}. No transition refresh is required.`);
+      callbacks.state("Searching");
+      const previousFingerprint = await this.enterAndSubmitVin(page, vin, callbacks, false);
+      callbacks.state("Waiting for result");
+      try {
+        state = await this.waitForFreshResult(page, vin, previousFingerprint, 45_000);
+      } catch (error) {
+        if (!(error instanceof TransientLookupError)) throw error;
+        callbacks.state("Retry waiting");
+        callbacks.log?.(`Ford's first result for VIN ${vin} did not become verifiable. Cooling down before Search -> Refresh recovery.`);
+        await page.waitForTimeout(10_000);
+        const lateState = await this.readResultState(page).catch(() => null);
+        if (lateState && isVerifiedFreshFordResult(vin, lateState.displayedVin, lateState.recognized, lateState.fingerprint, previousFingerprint, lateState.mutations)) {
+          callbacks.log?.(`Ford's delayed first result for VIN ${vin} was verified without another submission.`);
+          state = lateState;
+        } else {
+          state = await this.transitionToNextVin(page, vin, callbacks);
+        }
       }
     }
     await this.dismissKnownOverlays(page);
@@ -134,7 +143,7 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
     }
 
     callbacks.state("Verifying result VIN");
-    if (state.displayedVin !== vin) {
+    if (normalizeFordVin(state.displayedVin) !== normalizeFordVin(vin)) {
       throw new AttentionRequiredError(`Ford displayed VIN ${state.displayedVin || "(missing)"} instead of ${vin}. Nothing was saved.`, "layout");
     }
     if (!state.recognized) {
@@ -142,6 +151,7 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
     }
 
     callbacks.state("Extracting");
+    callbacks.log?.(`Ford VIN verified: ${vin}. Reading VIN-specific campaigns.`);
     const cards = await this.extractCampaignCards(page, callbacks);
     callbacks.state("Classifying");
     const result = classifyFordCampaignCards(vin, cards);
@@ -154,34 +164,44 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
     return this.page;
   }
 
-  private async refreshFordPage(page: Page, vin: string, callbacks: LookupCallbacks, recovery: boolean): Promise<Page> {
-    callbacks.state(recovery ? "Retry waiting" : "Searching");
-    callbacks.log?.(recovery
-      ? `Automatic recovery refresh started for VIN ${vin}.`
-      : `Refreshing Ford before VIN ${vin} so the previous result cannot remain active.`);
+  private async refreshFordAfterSearch(page: Page, vin: string, callbacks: LookupCallbacks): Promise<Page> {
+    callbacks.state("Waiting for result");
+    callbacks.log?.(`Search submitted for VIN ${vin}. Refreshing Ford now, before reading any recall data.`);
     try {
-      await page.reload({ waitUntil: "load", timeout: 45_000 });
+      await page.reload({ waitUntil: "domcontentloaded", timeout: 45_000 });
+      await page.waitForLoadState("load", { timeout: 15_000 }).catch(() => undefined);
     } catch {
-      throw new TransientLookupError(`Ford did not finish refreshing before VIN ${vin}. Nothing was saved for this row.`);
+      throw new TransientLookupError(`Ford did not finish the required post-Search refresh for VIN ${vin}. Nothing was saved for this row.`);
     }
     const refreshedPage = this.requirePage();
     await refreshedPage.waitForTimeout(750);
     await this.dismissKnownOverlays(refreshedPage);
-    callbacks.log?.("Ford refresh completed. The previous search field will now be cleared for the next VIN.");
+    await this.assertLocationChoiceComplete(refreshedPage);
+    await this.assertNoChallenge(refreshedPage);
+    callbacks.log?.(`Ford post-Search refresh completed for VIN ${vin}. Waiting for the refreshed VIN result.`);
     return refreshedPage;
   }
 
-  private async enterAndSubmitVin(page: Page, vin: string): Promise<string> {
-    const input = await this.findVinInput(page);
-    await input.scrollIntoViewIfNeeded();
-    await input.click();
-    await input.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
-    await input.press("Backspace");
-    if (await input.inputValue()) await input.fill("");
-    await input.type(vin, { delay: 35 });
-    if ((await input.inputValue()).trim().toUpperCase() !== vin) {
-      throw new AttentionRequiredError("The Ford VIN field did not retain the intended VIN. Automation paused.", "layout");
+  private async enterAndSubmitVin(page: Page, vin: string, callbacks: LookupCallbacks, subsequent: boolean): Promise<string> {
+    const expectedVin = normalizeFordVin(vin);
+    let input: Locator | null = null;
+    for (let inputAttempt = 1; inputAttempt <= 3; inputAttempt += 1) {
+      input = await this.findVinInput(page);
+      await input.scrollIntoViewIfNeeded();
+      await input.click();
+      callbacks.log?.(subsequent ? `Clearing the previous VIN before entering ${expectedVin}.` : `Entering first VIN ${expectedVin}.`);
+      await input.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+      await input.press("Backspace");
+      if (await input.inputValue()) await input.fill("");
+      await input.type(expectedVin, { delay: 35 });
+      if (normalizeFordVin(await input.inputValue()) === expectedVin) break;
+      input = null;
+      callbacks.log?.(`Ford VIN input verification failed for ${expectedVin}; retrying input ${inputAttempt}/3.`);
     }
+    if (!input) {
+      throw new AttentionRequiredError(`The Ford VIN field did not retain ${expectedVin} after three input attempts. Automation paused.`, "layout");
+    }
+    callbacks.log?.(`Ford VIN input verified: ${expectedVin}.`);
     // Ford commits part of its form state on blur. Tab away and allow the
     // visible validation state to settle before clicking Search.
     await input.press("Tab");
@@ -190,8 +210,56 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
     await this.installMutationCounter(page);
     await this.dismissKnownOverlays(page);
     const search = await this.findSearchButton(page, input);
+    callbacks.log?.(`Clicking Ford Search for VIN ${expectedVin}.`);
+    const submissionSignal = page.waitForResponse((response) => {
+      const resourceType = response.request().resourceType();
+      return response.url().includes("ford.com")
+        && (resourceType === "document" || (["fetch", "xhr"].includes(resourceType) && /recall|campaign|vin|vehicle/i.test(response.url())));
+    }, { timeout: POST_SEARCH_SYNC_TIMEOUT_MS }).then(() => true).catch(() => false);
     await search.click({ delay: 120 });
+    await Promise.race([
+      submissionSignal,
+      page.waitForTimeout(1_500).then(() => false),
+    ]);
+    callbacks.log?.(`Ford Search submitted for VIN ${expectedVin}.`);
     return previous.fingerprint;
+  }
+
+  private async transitionToNextVin(page: Page, vin: string, callbacks: LookupCallbacks): Promise<FordResultState> {
+    let lastFailure = "Ford did not expose a verified result.";
+    for (let attempt = 1; attempt <= MAX_VIN_TRANSITION_ATTEMPTS; attempt += 1) {
+      try {
+        callbacks.log?.(`VIN transition attempt ${attempt}/${MAX_VIN_TRANSITION_ATTEMPTS} for ${vin}: clear -> enter -> Search -> refresh -> verify.`);
+        callbacks.state("Searching");
+        await this.enterAndSubmitVin(page, vin, callbacks, true);
+        const refreshedPage = await this.refreshFordAfterSearch(page, vin, callbacks);
+        callbacks.state("Waiting for result");
+        const state = await this.waitForRefreshedResult(refreshedPage, vin, 45_000);
+        callbacks.state("Verifying result VIN");
+        callbacks.log?.(`Ford VIN verified after refresh: ${vin}.`);
+        return state;
+      } catch (error) {
+        if (error instanceof AttentionRequiredError) throw error;
+        const observed = await this.readResultState(page).catch(() => null);
+        const actualVin = normalizeFordVin(observed?.displayedVin ?? (error instanceof FordVinMismatchError ? error.actualVin : ""));
+        lastFailure = error instanceof Error ? error.message : String(error);
+        callbacks.log?.(
+          `VIN VERIFICATION FAILED for ${vin}. Retry ${attempt}/${MAX_VIN_TRANSITION_ATTEMPTS}.`,
+          `Expected: ${vin}. Actual: ${actualVin || "missing"}. ${lastFailure}`,
+        );
+        if (attempt === MAX_VIN_TRANSITION_ATTEMPTS) break;
+        callbacks.state("Retry waiting");
+        await page.waitForTimeout(3_000);
+        if (page.isClosed()) break;
+        if (!page.url().startsWith("https://www.ford.com/support/recalls")) {
+          await page.goto(FORD_RECALL_URL, { waitUntil: "domcontentloaded", timeout: 45_000 }).catch(() => undefined);
+        }
+        await this.dismissKnownOverlays(page);
+        await this.assertLocationChoiceComplete(page);
+        await this.assertNoChallenge(page);
+      }
+    }
+    throw new AttentionRequiredError(`Ford could not verify VIN ${vin} after ${MAX_VIN_TRANSITION_ATTEMPTS} Search -> Refresh attempts. Nothing was scraped or written. Last problem: ${lastFailure}`, "layout");
   }
 
   private async findVinInput(page: Page): Promise<Locator> {
@@ -302,6 +370,50 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
       throw new TransientLookupError("Ford displayed its temporary troubleshooting page. Nothing was saved for this VIN.");
     }
     throw new TransientLookupError(`Timed out waiting for a verified Ford result. Nothing was saved. Final page state: VIN ${finalState.displayedVin || "missing"}; recognized sections ${finalState.recognized ? "yes" : "no"}; result text ${finalState.fingerprint.length ? "present" : "missing"}.`);
+  }
+
+  private async waitForRefreshedResult(page: Page, vin: string, timeoutMs: number): Promise<FordResultState> {
+    const deadline = Date.now() + timeoutMs;
+    let mismatchedVin = "";
+    let mismatchObservedAt = 0;
+    while (Date.now() < deadline) {
+      try {
+        const state = await this.readResultState(page);
+        if (isFordTroubleshootingText(state.bodyText)) {
+          throw new TransientLookupError("Ford displayed its temporary troubleshooting page after refresh.");
+        }
+        if (isVerifiedFordResult(vin, state.displayedVin, state.recognized, state.fingerprint)) {
+          await page.waitForTimeout(500);
+          const settled = await this.readResultState(page);
+          if (isVerifiedFordResult(vin, settled.displayedVin, settled.recognized, settled.fingerprint)) return settled;
+        }
+        const actualVin = normalizeFordVin(state.displayedVin);
+        if (state.recognized && actualVin && actualVin !== normalizeFordVin(vin)) {
+          if (actualVin !== mismatchedVin) {
+            mismatchedVin = actualVin;
+            mismatchObservedAt = Date.now();
+          } else if (Date.now() - mismatchObservedAt >= 3_000) {
+            throw new FordVinMismatchError(vin, actualVin);
+          }
+        } else {
+          mismatchedVin = "";
+          mismatchObservedAt = 0;
+        }
+      } catch (error) {
+        if (error instanceof TransientLookupError || error instanceof FordVinMismatchError) throw error;
+        // Ford can replace its application tree while the refreshed result hydrates.
+      }
+      await page.waitForTimeout(250);
+    }
+    await this.assertNoChallenge(page);
+    const finalState = await this.readResultState(page).catch(() => ({ fingerprint: "", displayedVin: "", mutations: 0, recognized: false, bodyText: "" }));
+    if (isFordTroubleshootingText(finalState.bodyText)) {
+      throw new TransientLookupError("Ford displayed its temporary troubleshooting page after refresh. Nothing was saved.");
+    }
+    if (finalState.displayedVin && normalizeFordVin(finalState.displayedVin) !== normalizeFordVin(vin)) {
+      throw new FordVinMismatchError(vin, finalState.displayedVin);
+    }
+    throw new TransientLookupError(`Timed out waiting for Ford's refreshed result for VIN ${vin}. Nothing was saved.`);
   }
 
   private async extractCampaignCards(page: Page, callbacks: LookupCallbacks): Promise<FordCampaignCard[]> {
