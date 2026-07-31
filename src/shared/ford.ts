@@ -38,6 +38,10 @@ export function isFordLocationDialogText(value: string): boolean {
   return /(?:use|share|allow|choose|enter|confirm|update|detect|find).{0,60}(?:location|zip|postal)|(?:location|zip|postal).{0,60}(?:dealer|near you|use|share|allow|choose|enter|confirm|update|detect|find)/i.test(text);
 }
 
+export function shouldRefreshFordLookupPage(lastCompletedVin: string, displayedVin: string): boolean {
+  return Boolean(lastCompletedVin.trim() || displayedVin.trim());
+}
+
 export function isFordAdvanceNoticeAvailability(value: string): boolean {
   const text = value.replace(/\s+/g, " ").trim().toLowerCase();
   if (!text) return false;

@@ -10,6 +10,7 @@ const config: ForgeConfig = {
   packagerConfig: {
     asar: { unpack: "**/node_modules/playwright-core/**" },
     download: { cacheRoot: ".electron-cache" },
+    electronZipDir: process.env.ELECTRON_ZIP_DIR || undefined,
     ignore: (filePath) => {
       if (!filePath) return false;
       const normalized = filePath.replace(/\\/g, "/");

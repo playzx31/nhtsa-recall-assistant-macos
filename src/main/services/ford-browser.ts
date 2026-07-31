@@ -2,7 +2,13 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { chromium, type BrowserContext, type Locator, type Page } from "playwright-core";
 import type { RecallResult } from "../../shared/contracts";
-import { classifyFordCampaignCards, isFordLocationDialogText, type FordCampaignCard, type FordCampaignCategory } from "../../shared/ford";
+import {
+  classifyFordCampaignCards,
+  isFordLocationDialogText,
+  shouldRefreshFordLookupPage,
+  type FordCampaignCard,
+  type FordCampaignCategory,
+} from "../../shared/ford";
 import {
   AttentionRequiredError,
   TransientLookupError,
@@ -99,31 +105,29 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
     let page = this.requirePage();
     this.latestSiteFailureStatus = undefined;
     const loadedResult = await this.readResultState(page).catch(() => ({ displayedVin: "" }));
-    if (this.lastVin === vin || loadedResult.displayedVin === vin) {
-      await page.goto(FORD_RECALL_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
-      page = this.requirePage();
+    if (shouldRefreshFordLookupPage(this.lastVin, loadedResult.displayedVin)) {
+      page = await this.refreshFordPage(page, vin, callbacks, false);
     }
     await this.dismissKnownOverlays(page);
     await this.assertNoChallenge(page);
 
     callbacks.state("Searching");
-    const input = await this.findVinInput(page);
-    await input.scrollIntoViewIfNeeded();
-    await input.click();
-    await input.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
-    await input.press("Backspace");
-    await input.fill(vin);
-    if ((await input.inputValue()).trim().toUpperCase() !== vin) {
-      throw new AttentionRequiredError("The Ford VIN field did not retain the intended VIN. Automation paused.", "layout");
-    }
-
-    const previous = await this.readResultState(page);
-    await this.installMutationCounter(page);
-    await this.dismissKnownOverlays(page);
-    const search = await this.findSearchButton(page, input);
-    await search.click();
+    let previousFingerprint = await this.enterAndSubmitVin(page, vin);
     callbacks.state("Waiting for result");
-    const state = await this.waitForFreshResult(page, vin, previous.fingerprint);
+    let state: FordResultState;
+    try {
+      state = await this.waitForFreshResult(page, vin, previousFingerprint, 25_000);
+    } catch (error) {
+      if (!(error instanceof TransientLookupError)) throw error;
+      callbacks.state("Retry waiting");
+      callbacks.log?.(`Ford did not update for VIN ${vin}. Cooling down, refreshing, and retrying this VIN once.`);
+      await page.waitForTimeout(10_000);
+      page = await this.refreshFordPage(page, vin, callbacks, true);
+      callbacks.state("Searching");
+      previousFingerprint = await this.enterAndSubmitVin(page, vin);
+      callbacks.state("Waiting for result");
+      state = await this.waitForFreshResult(page, vin, previousFingerprint);
+    }
     await this.dismissKnownOverlays(page);
     await this.assertNoChallenge(page);
     if (this.latestSiteFailureStatus) {
@@ -151,6 +155,43 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
   private requirePage(): Page {
     if (!this.page || this.page.isClosed()) throw new Error("The dedicated Ford browser is not connected.");
     return this.page;
+  }
+
+  private async refreshFordPage(page: Page, vin: string, callbacks: LookupCallbacks, recovery: boolean): Promise<Page> {
+    callbacks.state(recovery ? "Retry waiting" : "Searching");
+    callbacks.log?.(recovery
+      ? `Automatic recovery refresh started for VIN ${vin}.`
+      : `Refreshing Ford before VIN ${vin} so the previous result cannot remain active.`);
+    try {
+      await page.reload({ waitUntil: "load", timeout: 45_000 });
+    } catch {
+      throw new TransientLookupError(`Ford did not finish refreshing before VIN ${vin}. Nothing was saved for this row.`);
+    }
+    const refreshedPage = this.requirePage();
+    await refreshedPage.waitForTimeout(750);
+    await this.dismissKnownOverlays(refreshedPage);
+    callbacks.log?.("Ford refresh completed. The previous search field will now be cleared for the next VIN.");
+    return refreshedPage;
+  }
+
+  private async enterAndSubmitVin(page: Page, vin: string): Promise<string> {
+    const input = await this.findVinInput(page);
+    await input.scrollIntoViewIfNeeded();
+    await input.click();
+    await input.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+    await input.press("Backspace");
+    if (await input.inputValue()) await input.fill("");
+    await input.type(vin, { delay: 35 });
+    if ((await input.inputValue()).trim().toUpperCase() !== vin) {
+      throw new AttentionRequiredError("The Ford VIN field did not retain the intended VIN. Automation paused.", "layout");
+    }
+    await page.waitForTimeout(250);
+    const previous = await this.readResultState(page);
+    await this.installMutationCounter(page);
+    await this.dismissKnownOverlays(page);
+    const search = await this.findSearchButton(page, input);
+    await search.click();
+    return previous.fingerprint;
   }
 
   private async findVinInput(page: Page): Promise<Locator> {
@@ -234,8 +275,8 @@ export class FordBrowserAdapter implements RecallSourceAdapter {
     });
   }
 
-  private async waitForFreshResult(page: Page, vin: string, previousFingerprint: string): Promise<FordResultState> {
-    const deadline = Date.now() + 60_000;
+  private async waitForFreshResult(page: Page, vin: string, previousFingerprint: string, timeoutMs = 60_000): Promise<FordResultState> {
+    const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       try {
         const state = await this.readResultState(page);

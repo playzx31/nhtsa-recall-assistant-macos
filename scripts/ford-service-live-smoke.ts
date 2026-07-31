@@ -73,6 +73,8 @@ async function main() {
     if (!results[0].customerSatisfaction?.includes("26N04")) throw new Error(`Expected selected CSP campaign 26N04: ${JSON.stringify(results[0])}`);
     if (results[0].openRecalls.includes("26N04")) throw new Error("Remedy-text code 26N04 leaked into Recalls.");
     if (!results[1].advanceNotices.includes("25S87") || results[1].openRecalls.includes("25S87")) throw new Error(`Expected 25S87 only in Advance Notice: ${JSON.stringify(results[1])}`);
+    if (!logs.some((message) => message.includes(`Refreshing Ford before VIN ${vins[1]}`))) throw new Error("The second VIN did not trigger the required Ford page refresh.");
+    if (!logs.some((message) => message.includes("Ford refresh completed."))) throw new Error("The Ford page refresh was not verified before the second VIN.");
     await fs.writeFile(path.join(root, "result.json"), JSON.stringify(evidence, null, 2));
   } catch (error) {
     await adapter.screenshot(path.join(root, "failure.png")).catch(() => undefined);

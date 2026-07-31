@@ -16,6 +16,7 @@ Windows desktop workflow for sequential, visible NHTSA or Ford VIN campaign chec
 
 - **NHTSA** preserves the original verified Manufacturer Recall Number workflow and writes `Recalls` and `Advance Notice` using `; ` separators.
 - **Ford VIN Lookup** uses Ford's public recall page, verifies the displayed VIN, clicks every VIN-specific Safety and Environmental Recall and Customer Satisfaction Program card, and reads only each selected panel's dedicated `Campaign` field.
+- After a Ford VIN is verified and returned for safe workbook saving, the next lookup fully reloads Ford's page before clearing the search field and entering another VIN. Ford may keep the old result visible below the refreshed form, but it is ignored unless a newly loaded result matches the next row's expected VIN.
 - Ford keeps the campaign code before `/`, writes Ford categories using `, ` separators, and never reads or clicks the general `Recent Recalls` section.
 - A Ford safety campaign is Advance Notice only when the selected panel's structured availability region says recall service or required parts are not currently available. `Recall incomplete` alone remains a normal recall.
 - Ford location/ZIP dialogs are dismissed before searching, after a result loads, and before each campaign card is selected. Browser geolocation permission prompts are denied rather than allowed to block the workflow.

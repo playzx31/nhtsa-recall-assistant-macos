@@ -5,6 +5,7 @@ import {
   isFordAdvanceNoticeAvailability,
   isFordLocationDialogText,
   normalizeFordCampaignCode,
+  shouldRefreshFordLookupPage,
   uniqueFordCodesInOrder,
 } from "../src/shared/ford";
 
@@ -29,6 +30,12 @@ describe("Ford campaign helpers", () => {
     expect(isFordLocationDialogText("Use your location to find a dealer near you")).toBe(true);
     expect(isFordLocationDialogText("Enter ZIP code to update your location")).toBe(true);
     expect(isFordLocationDialogText("Recall service not available right now.")).toBe(false);
+  });
+
+  it("refreshes before every Ford VIN after the first lookup", () => {
+    expect(shouldRefreshFordLookupPage("", "")).toBe(false);
+    expect(shouldRefreshFordLookupPage("1FTFW1E5XPKG15429", "")).toBe(true);
+    expect(shouldRefreshFordLookupPage("", "1FTFW1E5XPKG15429")).toBe(true);
   });
 });
 
