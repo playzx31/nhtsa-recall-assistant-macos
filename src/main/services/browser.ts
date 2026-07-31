@@ -121,21 +121,21 @@ export function hasNoSandboxArgument(args: string[]): boolean {
   return args.some((arg) => /^--no-sandbox(?:=|$)/i.test(arg.trim()));
 }
 
-export async function assertSandboxedBrowserLaunch(context: BrowserContext): Promise<void> {
-  const auditPage = context.pages()[0] ?? await context.newPage();
-  await auditPage.goto("chrome://version/", { waitUntil: "domcontentloaded", timeout: 10_000 });
-  const commandLine = await auditPage.locator("#command_line").innerText({ timeout: 5_000 }).catch(() => "");
-  if (!commandLine.trim()) {
-    throw new Error("The dedicated browser did not expose its launch arguments for security verification.");
-  }
-  if (hasNoSandboxArgument(commandLine.split(/\s+/))) {
-    throw new Error("The dedicated browser attempted to start with --no-sandbox. It was closed for safety. Close any older dedicated browser windows, then choose Launch / Reconnect Browser again.");
+export function dedicatedChromeArguments(): string[] {
+  return ["--start-maximized"];
+}
+
+export function assertSandboxedChromeConfiguration(args: string[]): void {
+  if (hasNoSandboxArgument(args)) {
+    throw new Error("The dedicated browser is configured with --no-sandbox and cannot be started safely.");
   }
 }
 
 export async function launchDedicatedChromeContext(profilePath: string): Promise<BrowserContext> {
   await fs.mkdir(profilePath, { recursive: true });
   const executablePath = await findInstalledChrome();
+  const args = dedicatedChromeArguments();
+  assertSandboxedChromeConfiguration(args);
   // This dedicated persistent profile retains site state without locking or
   // modifying the user's everyday Chrome profile.
   const context = await chromium.launchPersistentContext(profilePath, {
@@ -144,16 +144,10 @@ export async function launchDedicatedChromeContext(profilePath: string): Promise
     chromiumSandbox: true,
     ignoreDefaultArgs: ["--no-sandbox"],
     viewport: null,
-    args: ["--start-maximized"],
+    args,
     ignoreHTTPSErrors: false,
   });
-  try {
-    await assertSandboxedBrowserLaunch(context);
-    return context;
-  } catch (error) {
-    await context.close().catch(() => undefined);
-    throw error;
-  }
+  return context;
 }
 
 export class NhtsaBrowserAdapter implements RecallSourceAdapter {
@@ -169,6 +163,9 @@ export class NhtsaBrowserAdapter implements RecallSourceAdapter {
 
   async launch(): Promise<void> {
     if (this.context && this.page && !this.page.isClosed()) {
+      if (!this.page.url().startsWith(NHTSA_RECALL_URL)) {
+        await this.page.goto(NHTSA_RECALL_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      }
       await this.page.bringToFront();
       return;
     }

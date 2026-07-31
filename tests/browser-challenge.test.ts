@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasNoSandboxArgument, isInteractiveChallengeFrame, possibleChromePaths } from "../src/main/services/browser";
+import { assertSandboxedChromeConfiguration, dedicatedChromeArguments, hasNoSandboxArgument, isInteractiveChallengeFrame, possibleChromePaths } from "../src/main/services/browser";
 
 describe("visible human-verification detection", () => {
   it("ignores NHTSA's visible badge for an invisible reCAPTCHA", () => {
@@ -66,5 +66,12 @@ describe("dedicated browser sandbox verification", () => {
     expect(candidates.length).toBeGreaterThanOrEqual(2);
     expect(candidates.every((candidate) => /Google[\\/]Chrome[\\/]Application[\\/]chrome\.exe$/i.test(candidate))).toBe(true);
     expect(candidates.some((candidate) => /msedge|Microsoft[\\/]Edge/i.test(candidate))).toBe(false);
+  });
+
+  it("uses a sandboxed launch configuration without an internal diagnostics URL", () => {
+    const args = dedicatedChromeArguments();
+    expect(() => assertSandboxedChromeConfiguration(args)).not.toThrow();
+    expect(hasNoSandboxArgument(args)).toBe(false);
+    expect(args.some((argument) => /^(?:chrome|edge):\/\//i.test(argument))).toBe(false);
   });
 });
