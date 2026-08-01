@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertSandboxedChromeConfiguration, dedicatedChromeArguments, hasNoSandboxArgument, isInteractiveChallengeFrame, possibleChromePaths } from "../src/main/services/browser";
+import { assertSandboxedChromeConfiguration, chromePathsForPlatform, dedicatedChromeArguments, hasNoSandboxArgument, isInteractiveChallengeFrame, possibleChromePaths } from "../src/main/services/browser";
 
 describe("visible human-verification detection", () => {
   it("ignores NHTSA's visible badge for an invisible reCAPTCHA", () => {
@@ -66,6 +66,13 @@ describe("dedicated browser sandbox verification", () => {
     expect(candidates.length).toBeGreaterThanOrEqual(2);
     expect(candidates.every((candidate) => /Google[\\/]Chrome[\\/]Application[\\/]chrome\.exe$/i.test(candidate))).toBe(true);
     expect(candidates.some((candidate) => /msedge|Microsoft[\\/]Edge/i.test(candidate))).toBe(false);
+  });
+
+  it("recognizes system and per-user Google Chrome installations on macOS", () => {
+    expect(chromePathsForPlatform("darwin", {}, "/Users/tester")).toEqual([
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/Users/tester/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ]);
   });
 
   it("uses a sandboxed launch configuration without an internal diagnostics URL", () => {

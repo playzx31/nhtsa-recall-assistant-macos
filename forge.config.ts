@@ -1,4 +1,5 @@
 import type { ForgeConfig } from "@electron-forge/shared-types";
+import path from "node:path";
 import { MakerSquirrel } from "@electron-forge/maker-squirrel";
 import { MakerZIP } from "@electron-forge/maker-zip";
 import { AutoUnpackNativesPlugin } from "@electron-forge/plugin-auto-unpack-natives";
@@ -9,6 +10,7 @@ import { FuseV1Options, FuseVersion } from "@electron/fuses";
 const config: ForgeConfig = {
   packagerConfig: {
     asar: { unpack: "**/node_modules/playwright-core/**" },
+    icon: path.resolve("assets/app-icon"),
     download: { cacheRoot: ".electron-cache" },
     electronZipDir: process.env.ELECTRON_ZIP_DIR || undefined,
     ignore: (filePath) => {

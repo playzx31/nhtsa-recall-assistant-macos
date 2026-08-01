@@ -1,6 +1,13 @@
 # NHTSA Recall Assistant
 
-Windows desktop workflow for sequential, visible NHTSA or Ford VIN campaign checks and safe XLSX updates.
+Desktop workflow for sequential, visible NHTSA or Ford VIN campaign checks, plus an isolated public dealership Inventory Scraper that exports Recall Tester-ready XLSX workbooks.
+
+## Application areas
+
+- **Recall Tester** is the existing VIN campaign workflow. Its row binding, workbook writing, recall classification, journal, and browser behavior remain separate from the scraper.
+- **Inventory Scraper** accepts one or more public dealership website addresses, makes a bounded sequential inventory-discovery attempt, retains only validated Ford VIN records, supports review/removal, and exports a workbook that the Recall Tester can open without manual column editing.
+
+The scraper is deliberately conservative. A blocked, timed-out, incomplete, or unfamiliar site is reported as such; it is never described as a successful zero-inventory scrape. It does not sign in, bypass CAPTCHA, evade access controls, or use private endpoints.
 
 ## What it protects
 
@@ -37,6 +44,10 @@ npm.cmd start
 ```
 
 Create the packaged app with `npm.cmd run package`. The NSIS installer and one-file portable executable are produced from that Forge package with `npm.cmd run dist:win`.
+
+On macOS, use `npm run package:mac:arm64` and `npm run dist:mac:arm64` on an Apple Silicon build host, or the matching `:x64` scripts on an Intel build host. A macOS build is not considered verified until it has been built and smoke-tested on macOS. Apple signing and notarization credentials are intentionally not stored in this repository.
+
+Detailed instructions are in [the Inventory Scraper user guide](docs/inventory-scraper-user-guide.md), [developer guide](docs/inventory-scraper-developer-guide.md), and [baseline recovery guide](docs/baseline-and-recovery.md).
 
 ## Site-usage limitation
 

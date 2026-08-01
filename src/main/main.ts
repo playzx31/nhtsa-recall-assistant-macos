@@ -9,10 +9,12 @@ import { JobEngine } from "./services/job-engine";
 import { JournalStore } from "./services/journal";
 import { DEFAULT_SETTINGS, SettingsStore } from "./services/settings";
 import { WorkbookService } from "./services/workbook";
+import { registerInventoryScraperModule } from "../inventory-scraper/main/register";
 
 if (squirrelStartup) app.quit();
 
-const singleInstance = app.requestSingleInstanceLock();
+const launchSmokeRequested = process.argv.some((arg) => arg.startsWith("--launch-smoke-output="));
+const singleInstance = launchSmokeRequested || app.requestSingleInstanceLock();
 if (!singleInstance) app.quit();
 
 let mainWindow: BrowserWindow | null = null;
@@ -125,7 +127,7 @@ app.on("second-instance", () => {
   mainWindow.focus();
 });
 
-app.whenReady().then(async () => {
+if (singleInstance) app.whenReady().then(async () => {
   await smokeDiagnostic("app-ready");
   const userData = app.getPath("userData");
   await smokeDiagnostic("user-data", userData);
@@ -152,21 +154,34 @@ app.whenReady().then(async () => {
   await smokeDiagnostic("engine-initialized");
   registerIpc(workbook);
   await smokeDiagnostic("ipc-registered");
+  const inventoryScraper = await registerInventoryScraperModule({ userDataPath: userData, getWindow: () => mainWindow });
+  sourcesToDisconnect.push({ disconnect: () => inventoryScraper.shutdown() });
   mainWindow = createWindow();
   await smokeDiagnostic("window-created");
   mainWindow.webContents.on("did-fail-load", (_event, code, description, url) => { void smokeDiagnostic("did-fail-load", { code, description, url }); });
   mainWindow.webContents.on("render-process-gone", (_event, details) => { void smokeDiagnostic("render-process-gone", details); });
   const smokeOutput = argValue("--launch-smoke-output");
   if (smokeOutput) {
-    mainWindow.webContents.once("did-finish-load", async () => {
+    const captureSmokeWindow = async () => {
       await smokeDiagnostic("did-finish-load");
+      await fs.mkdir(path.dirname(smokeOutput), { recursive: true });
+      const metadata = JSON.stringify({ launched: true, title: mainWindow!.getTitle(), capturedAt: new Date().toISOString() }, null, 2);
+      if (process.argv.includes("--launch-smoke-metadata-only")) {
+        await fs.writeFile(`${smokeOutput}.json`, metadata);
+        app.quit();
+        return;
+      }
+      if (argValue("--launch-smoke-area") === "inventory") {
+        await mainWindow!.webContents.executeJavaScript("document.querySelector('[data-app-area=inventory]')?.click()");
+      }
       await new Promise((resolve) => setTimeout(resolve, 1200));
       const image = await mainWindow!.webContents.capturePage();
-      await fs.mkdir(path.dirname(smokeOutput), { recursive: true });
       await fs.writeFile(smokeOutput, image.toPNG());
-      await fs.writeFile(`${smokeOutput}.json`, JSON.stringify({ launched: true, title: mainWindow!.getTitle(), capturedAt: new Date().toISOString() }, null, 2));
+      await fs.writeFile(`${smokeOutput}.json`, metadata);
       app.quit();
-    });
+    };
+    if (mainWindow.webContents.isLoadingMainFrame()) mainWindow.webContents.once("did-finish-load", () => { void captureSmokeWindow(); });
+    else void captureSmokeWindow();
   }
 }).catch(async (error) => {
   await smokeDiagnostic("ready-handler-failed", error instanceof Error ? error.stack : String(error));

@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { chromium, type BrowserContext, type Locator, type Page } from "playwright-core";
 import type { RecallCard, RecallResult, WorkflowState } from "../../shared/contracts";
@@ -99,15 +100,32 @@ export function isInteractiveChallengeFrame(frame: ChallengeFrameState): boolean
   return recaptchaDialog || recaptchaCheckbox || hcaptcha || cloudflare;
 }
 
-export function possibleChromePaths(): string[] {
-  const local = process.env.LOCALAPPDATA ?? "";
-  const programFiles = process.env.ProgramFiles ?? "C:\\Program Files";
-  const programFilesX86 = process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
+export function chromePathsForPlatform(
+  platform: NodeJS.Platform,
+  environment: NodeJS.ProcessEnv = process.env,
+  userHome = os.homedir(),
+): string[] {
+  if (platform === "darwin") {
+    return [
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      path.posix.join(userHome, "Applications", "Google Chrome.app", "Contents", "MacOS", "Google Chrome"),
+    ];
+  }
+  if (platform === "linux") {
+    return ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/opt/google/chrome/chrome"];
+  }
+  const local = environment.LOCALAPPDATA ?? "";
+  const programFiles = environment.ProgramFiles ?? "C:\\Program Files";
+  const programFilesX86 = environment["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
   return [...new Set([
-    path.join(programFiles, "Google", "Chrome", "Application", "chrome.exe"),
-    path.join(programFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
-    path.join(local, "Google", "Chrome", "Application", "chrome.exe"),
+    path.win32.join(programFiles, "Google", "Chrome", "Application", "chrome.exe"),
+    path.win32.join(programFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
+    local ? path.win32.join(local, "Google", "Chrome", "Application", "chrome.exe") : "",
   ].filter(Boolean))];
+}
+
+export function possibleChromePaths(): string[] {
+  return chromePathsForPlatform(process.platform);
 }
 
 export async function findInstalledChrome(): Promise<string> {

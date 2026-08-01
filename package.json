@@ -1,7 +1,7 @@
 {
   "name": "nhtsa-recall-assistant",
   "productName": "NHTSA Recall Assistant",
-  "version": "1.1.6",
+  "version": "1.2.0",
   "description": "Safe, resumable NHTSA and Ford VIN campaign processing for dealership workbooks.",
   "main": ".vite/build/main.js",
   "author": "Local dealership tooling",
@@ -12,9 +12,14 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "sample:inventory": "node scripts/create-inventory-sample.mjs",
     "package": "electron-forge package",
+    "package:mac:arm64": "electron-forge package --platform=darwin --arch=arm64",
+    "package:mac:x64": "electron-forge package --platform=darwin --arch=x64",
     "make": "electron-forge make",
-    "dist:win": "electron-builder --win nsis portable --prepackaged \"out/NHTSA Recall Assistant-win32-x64\""
+    "dist:win": "electron-builder --win nsis portable --prepackaged \"out/NHTSA Recall Assistant-win32-x64\"",
+    "dist:mac:arm64": "electron-builder --mac dmg zip --arm64 --prepackaged \"out/NHTSA Recall Assistant-darwin-arm64\"",
+    "dist:mac:x64": "electron-builder --mac dmg zip --x64 --prepackaged \"out/NHTSA Recall Assistant-darwin-x64\""
   },
   "dependencies": {
     "exceljs": "4.4.0",
@@ -50,7 +55,14 @@
     "appId": "com.local.nhtsa-recall-assistant",
     "productName": "NHTSA Recall Assistant",
     "directories": { "output": "builder-out" },
-    "win": {},
+    "win": {
+      "icon": "assets/app-icon.ico"
+    },
+    "mac": {
+      "category": "public.app-category.business",
+      "icon": "assets/app-icon.icns",
+      "artifactName": "NHTSA-Recall-Assistant-${version}-${arch}.${ext}"
+    },
     "nsis": {
       "artifactName": "NHTSA-Recall-Assistant-Setup-${version}-${arch}.${ext}",
       "oneClick": false,

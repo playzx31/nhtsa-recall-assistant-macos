@@ -1,0 +1,80 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { JSDOM } from "jsdom";
+import { describe, expect, it } from "vitest";
+import { InventoryAdapterRegistry } from "../../src/inventory-scraper/main/adapters/registry";
+import type { PageSnapshot } from "../../src/inventory-scraper/main/adapters/types";
+import { collectInventoryPageSnapshot } from "../../src/inventory-scraper/main/page-snapshot";
+import { dealershipNameFromSnapshot, discoverDetailLinks, discoverPaginationLinks, hasLoadMoreControl, pageFailureKind, reportedInventoryCount } from "../../src/inventory-scraper/main/discovery";
+import { DynamicExpansionGuard, PaginationGuard } from "../../src/inventory-scraper/main/pagination";
+import { validateVehicleCandidate } from "../../src/inventory-scraper/shared/vehicle";
+
+async function fixture(name: string, url = "https://dealer.example/inventory"): Promise<PageSnapshot> {
+  const html = await readFile(path.join(__dirname, "fixtures", name), "utf8");
+  const dom = new JSDOM(html, { url, runScripts: "outside-only" });
+  return dom.window.eval(`(${collectInventoryPageSnapshot.toString()})([])`) as PageSnapshot;
+}
+
+describe("inventory extraction adapters", () => {
+  it("extracts JSON-LD vehicles and preserves source fields", async () => {
+    const snapshot = await fixture("json-ld-inventory.html");
+    const context = { submittedUrl: snapshot.url, sourceUrl: snapshot.url, dealershipName: dealershipNameFromSnapshot(snapshot), collectedAt: "2026-07-31T00:00:00.000Z" };
+    const results = new InventoryAdapterRegistry().extract(snapshot, context);
+    const candidates = results.flatMap((result) => result.candidates);
+    expect(candidates).toHaveLength(2);
+    const validated = candidates.map(validateVehicleCandidate);
+    expect(validated.filter((item) => item.vehicle)).toHaveLength(1);
+    expect(validated.find((item) => item.vehicle)?.vehicle?.trim).toBe("SEL");
+    expect(reportedInventoryCount(snapshot)).toBe(2);
+    expect(discoverPaginationLinks(snapshot, snapshot.url)).toEqual(["https://dealer.example/inventory?page=2"]);
+  });
+
+  it("extracts generic cards, detail links, and load-more controls", async () => {
+    const snapshot = await fixture("generic-cards.html");
+    const context = { submittedUrl: snapshot.url, sourceUrl: snapshot.url, dealershipName: dealershipNameFromSnapshot(snapshot), collectedAt: "2026-07-31T00:00:00.000Z" };
+    const candidates = new InventoryAdapterRegistry().extract(snapshot, context).flatMap((result) => result.candidates);
+    const ford = candidates.map(validateVehicleCandidate).find((item) => item.vehicle)?.vehicle;
+    expect(ford).toMatchObject({ vin: "1FTFX1EF7HKE23408", year: 2017, model: "F-150", stockNumber: "A100" });
+    expect(discoverDetailLinks(snapshot, snapshot.url)).toContain("https://dealer.example/inventory/used/2017-ford-f-150-a100");
+    expect(hasLoadMoreControl(snapshot)).toBe(true);
+  });
+
+  it("extracts JavaScript application state and bounded public JSON responses", async () => {
+    const snapshot = await fixture("inline-json-inventory.html");
+    snapshot.publicJson.push({ results: [{ vin: "2FMPK4G95HBC32474", year: 2017, make: "Ford", model: "Edge", stockNumber: "API-7" }] });
+    const context = { submittedUrl: snapshot.url, sourceUrl: snapshot.url, dealershipName: dealershipNameFromSnapshot(snapshot), collectedAt: "2026-07-31T00:00:00.000Z" };
+    const candidates = new InventoryAdapterRegistry().extract(snapshot, context).flatMap((result) => result.candidates);
+    const vehicles = candidates.map(validateVehicleCandidate).flatMap((result) => result.vehicle ? [result.vehicle] : []);
+    expect(vehicles.map((vehicle) => vehicle.vin)).toEqual(expect.arrayContaining(["2FMPK4G95HBC32474", "1FMSK8BH1LGC98182"]));
+    expect(vehicles.find((vehicle) => vehicle.vin === "2FMPK4G95HBC32474")?.method).toBe("public-json");
+  });
+
+  it("distinguishes blocked pages from successful zero inventory", async () => {
+    expect(pageFailureKind(await fixture("blocked.html"))).toBe("blocked");
+    const empty = await fixture("zero-inventory.html");
+    expect(pageFailureKind(empty)).toBeNull();
+    expect(reportedInventoryCount(empty)).toBe(0);
+  });
+});
+
+describe("bounded pagination", () => {
+  it("prevents repeated pages and stops after no-growth cycles", () => {
+    const guard = new PaginationGuard(2, 2);
+    expect(guard.canVisit("https://dealer.example/inventory?page=1#top")).toBe(true);
+    guard.markVisited("https://dealer.example/inventory?page=1");
+    expect(guard.canVisit("https://dealer.example/inventory?page=1#other")).toBe(false);
+    expect(guard.recordGrowth(1, 1)).toBe(true);
+    expect(guard.recordGrowth(1, 1)).toBe(false);
+    guard.markVisited("https://dealer.example/inventory?page=2");
+    expect(guard.canVisit("https://dealer.example/inventory?page=3")).toBe(false);
+  });
+
+  it("bounds load-more and infinite-scroll work after repeated no-growth cycles", () => {
+    const guard = new DynamicExpansionGuard(30, 3);
+    expect(guard.recordHeight(1_000)).toBe(true);
+    expect(guard.recordHeight(1_000)).toBe(true);
+    expect(guard.recordHeight(1_000)).toBe(true);
+    expect(guard.recordHeight(1_000)).toBe(false);
+    expect(guard.canContinue()).toBe(false);
+  });
+});

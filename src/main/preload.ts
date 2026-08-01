@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { AppSettings, JobSnapshot, RecallSourceKind, RendererApi, StartJobRequest, WorkbookInspection } from "../shared/contracts";
+import { inventoryScraperApi } from "../inventory-scraper/preload-api";
 
 const api: RendererApi = {
   getInitialState: () => ipcRenderer.invoke("app:get-initial-state"),
@@ -23,3 +24,4 @@ const api: RendererApi = {
 };
 
 contextBridge.exposeInMainWorld("recallAssistant", api);
+contextBridge.exposeInMainWorld("inventoryScraper", inventoryScraperApi);
