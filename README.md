@@ -2,6 +2,10 @@
 
 Desktop workflow for sequential, visible NHTSA or Ford VIN campaign checks, plus an isolated public dealership Inventory Scraper that exports Recall Tester-ready XLSX workbooks.
 
+## Quick launch on Windows
+
+Download **NHTSA-Recall-Assistant-Setup-v1.2.1.exe** from the [Windows Quick Launch release](https://github.com/playzx31/vin-recall-look-up-/releases/tag/v1.2.1-windows-quick-launch), double-click it, and finish the installer. No command prompt or developer tools are required. The portable `.exe` is provided only as a no-install alternative.
+
 ## Application areas
 
 - **Recall Tester** is the existing VIN campaign workflow. Its row binding, workbook writing, recall classification, journal, and browser behavior remain separate from the scraper.
@@ -16,7 +20,7 @@ The scraper is deliberately conservative. A blocked, timed-out, incomplete, or u
 - Confirmed-zero rows are journaled explicitly; blank cells are never treated as proof of completion.
 - Workbook replacements, settings, and progress journals use recoverable atomic writes.
 - CAPTCHA, rate controls, VIN mismatches, stale results, timeouts, and layout changes pause or retry safely.
-- Electron uses context isolation, a sandboxed renderer, no renderer Node integration, a narrow preload bridge, and schema-validated IPC.
+- Electron uses context isolation, no renderer Node integration, a narrow preload bridge, and schema-validated IPC. The renderer starts sandboxed; on Windows installations where Chromium reports the known child-process launch failure, the app automatically relaunches once in a local-UI compatibility mode. Remote recall websites are never loaded into that renderer.
 - Dedicated Google Chrome launches force the Chromium sandbox on, omit `--no-sandbox`, and verify the browser's actual command line before opening a recall site. An unsafe launch is closed and refused; the app does not fall back to Edge.
 
 ## Recall sources

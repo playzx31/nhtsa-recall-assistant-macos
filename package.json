@@ -1,7 +1,7 @@
 {
   "name": "nhtsa-recall-assistant",
   "productName": "NHTSA Recall Assistant",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Safe, resumable NHTSA and Ford VIN campaign processing for dealership workbooks.",
   "main": ".vite/build/main.js",
   "author": "Local dealership tooling",

@@ -13,6 +13,15 @@ import { registerInventoryScraperModule } from "../inventory-scraper/main/regist
 
 if (squirrelStartup) app.quit();
 
+const windowsRendererCompatibilityMode = process.argv.includes("--windows-renderer-compatibility")
+  || (process.platform === "win32" && Boolean(process.env.PORTABLE_EXECUTABLE_FILE));
+
+// Keep the compatibility exception limited to Chromium's GPU helper on Windows.
+// The local UI renderer remains sandboxed unless its first window cannot render.
+if (process.platform === "win32") {
+  app.commandLine.appendSwitch("disable-gpu-sandbox");
+}
+
 const launchSmokeRequested = process.argv.some((arg) => arg.startsWith("--launch-smoke-output="));
 const singleInstance = launchSmokeRequested || app.requestSingleInstanceLock();
 if (!singleInstance) app.quit();
@@ -22,6 +31,7 @@ let settingsStore: SettingsStore;
 let jobEngine: JobEngine;
 let sourcesToDisconnect: Array<{ disconnect(): Promise<void> }> = [];
 let browserShutdownStarted = false;
+let mainWindowReadyToShow = false;
 
 const pacingSchema = z.object({ mode: z.enum(["safe", "custom"]), delaySeconds: z.number().int().min(5).max(300) });
 const settingsSchema = z.object({
@@ -60,6 +70,24 @@ void smokeDiagnostic("main-loaded", { argv: process.argv });
 process.on("uncaughtException", (error) => { void smokeDiagnostic("uncaught-exception", error.stack ?? error.message); });
 process.on("unhandledRejection", (error) => { void smokeDiagnostic("unhandled-rejection", error instanceof Error ? error.stack : String(error)); });
 
+let compatibilityRelaunchStarted = false;
+function relaunchInWindowsCompatibilityMode(reason: string, details?: unknown): void {
+  if (process.platform !== "win32" || windowsRendererCompatibilityMode || compatibilityRelaunchStarted) return;
+  compatibilityRelaunchStarted = true;
+  void smokeDiagnostic(reason, details);
+  app.relaunch({ args: [...process.argv.slice(1), "--windows-renderer-compatibility"] });
+  app.exit(0);
+}
+
+app.on("child-process-gone", (_event, details) => {
+  void smokeDiagnostic("child-process-gone", details);
+  const sandboxLaunchFailure = process.platform === "win32"
+    && !windowsRendererCompatibilityMode
+    && details.type === "GPU"
+    && (details.reason === "launch-failed" || details.exitCode === -1073741515);
+  if (sandboxLaunchFailure) relaunchInWindowsCompatibilityMode("windows-sandbox-launch-failed", details);
+});
+
 function emitSnapshot(snapshot: JobSnapshot): void {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("job:snapshot", snapshot);
 }
@@ -78,13 +106,17 @@ function createWindow(): BrowserWindow {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true,
+      sandbox: !windowsRendererCompatibilityMode,
       webSecurity: true,
       devTools: !app.isPackaged,
     },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  window.once("ready-to-show", () => window.show());
+  window.once("ready-to-show", () => {
+    mainWindowReadyToShow = true;
+    window.show();
+    void smokeDiagnostic("ready-to-show");
+  });
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) void window.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   else void window.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
   return window;
@@ -158,6 +190,11 @@ if (singleInstance) app.whenReady().then(async () => {
   sourcesToDisconnect.push({ disconnect: () => inventoryScraper.shutdown() });
   mainWindow = createWindow();
   await smokeDiagnostic("window-created");
+  if (process.platform === "win32" && !windowsRendererCompatibilityMode) {
+    setTimeout(() => {
+      if (!mainWindowReadyToShow) relaunchInWindowsCompatibilityMode("windows-renderer-ready-timeout");
+    }, 8_000);
+  }
   mainWindow.webContents.on("did-fail-load", (_event, code, description, url) => { void smokeDiagnostic("did-fail-load", { code, description, url }); });
   mainWindow.webContents.on("render-process-gone", (_event, details) => { void smokeDiagnostic("render-process-gone", details); });
   const smokeOutput = argValue("--launch-smoke-output");
@@ -180,8 +217,8 @@ if (singleInstance) app.whenReady().then(async () => {
       await fs.writeFile(`${smokeOutput}.json`, metadata);
       app.quit();
     };
-    if (mainWindow.webContents.isLoadingMainFrame()) mainWindow.webContents.once("did-finish-load", () => { void captureSmokeWindow(); });
-    else void captureSmokeWindow();
+    if (mainWindowReadyToShow) void captureSmokeWindow();
+    else mainWindow.once("ready-to-show", () => { void captureSmokeWindow(); });
   }
 }).catch(async (error) => {
   await smokeDiagnostic("ready-handler-failed", error instanceof Error ? error.stack : String(error));
