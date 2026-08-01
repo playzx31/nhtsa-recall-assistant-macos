@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertSandboxedChromeConfiguration, chromePathsForPlatform, dedicatedChromeArguments, hasNoSandboxArgument, isInteractiveChallengeFrame, possibleChromePaths } from "../src/main/services/browser";
+import { assertSandboxedChromeConfiguration, chromePathsForPlatform, dedicatedChromeArguments, hasNoSandboxArgument, isInteractiveChallengeFrame } from "../src/main/services/browser";
 
 describe("visible human-verification detection", () => {
   it("ignores NHTSA's visible badge for an invisible reCAPTCHA", () => {
@@ -62,7 +62,11 @@ describe("dedicated browser sandbox verification", () => {
   });
 
   it("contains only Google Chrome candidates and no Edge fallback", () => {
-    const candidates = possibleChromePaths();
+    const candidates = chromePathsForPlatform("win32", {
+      LOCALAPPDATA: "C:\\Users\\Tester\\AppData\\Local",
+      ProgramFiles: "C:\\Program Files",
+      "ProgramFiles(x86)": "C:\\Program Files (x86)",
+    });
     expect(candidates.length).toBeGreaterThanOrEqual(2);
     expect(candidates.every((candidate) => /Google[\\/]Chrome[\\/]Application[\\/]chrome\.exe$/i.test(candidate))).toBe(true);
     expect(candidates.some((candidate) => /msedge|Microsoft[\\/]Edge/i.test(candidate))).toBe(false);
