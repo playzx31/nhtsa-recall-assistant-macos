@@ -1,12 +1,14 @@
 import { z } from "zod";
-import { CALIBRATION_STEPS } from "./contracts";
 
 const pointSchema = z.object({ x: z.number().finite().min(0), y: z.number().finite().min(0) }).strict();
 const rectSchema = pointSchema.extend({ width: z.number().finite().positive(), height: z.number().finite().positive() }).strict();
 
-export const calibrationProfileSchema = z.object({
+export const screenProfileSchema = z.object({
   id: z.string().min(1).max(100),
-  createdAt: z.string().datetime(),
+  discoveredAt: z.string().datetime(),
+  source: z.literal("automatic"),
+  vinLocator: z.enum(["accessibility", "visual-anchor"]),
+  confidence: z.number().min(0).max(1),
   windowTitle: z.string().min(1).max(500),
   clientWidth: z.number().int().positive().max(20_000),
   clientHeight: z.number().int().positive().max(20_000),
@@ -14,6 +16,7 @@ export const calibrationProfileSchema = z.object({
   connectionRegion: rectSchema,
   pageTitleRegion: rectSchema,
   vinInputRegion: rectSchema,
+  vinClickPoint: pointSchema,
   resultsRegion: rectSchema,
   phoneHeaderRegion: rectSchema,
   phoneDataRegion: rectSchema,
@@ -29,7 +32,7 @@ export const reynoldsSettingsSchema = z.object({
   maximumVinEntryRetries: z.number().int().min(1).max(3),
   minimumOcrConfidence: z.number().min(50).max(99),
   multipleResultsPolicy: z.literal("first-confident"),
-  calibration: calibrationProfileSchema.optional(),
+  screenProfile: screenProfileSchema.optional(),
 }).strict();
 
 export const startReynoldsJobSchema = z.object({
@@ -42,5 +45,4 @@ export const startReynoldsJobSchema = z.object({
 
 export const workbookPathSchema = z.string().min(1).max(1_024).refine((value) => value.toLowerCase().endsWith(".xlsx"), "Only .xlsx workbooks are supported.");
 export const outputDirectorySchema = z.string().max(1_024);
-export const calibrationStepSchema = z.enum(CALIBRATION_STEPS as [typeof CALIBRATION_STEPS[number], ...typeof CALIBRATION_STEPS[number][]]);
 export const outputKindSchema = z.enum(["workbook", "folder", "audit"]);

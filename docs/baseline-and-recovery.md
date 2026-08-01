@@ -37,3 +37,16 @@ The exact working application was protected again before Reynolds Phone Lookup i
 - Published rollback release: `https://github.com/playzx31/vin-recall-look-up-/releases/tag/v1.2.1-windows-quick-launch`
 
 The v1.2.1 tag and release remain unchanged. Use the installer for immediate rollback, or create a separate worktree from the tag to inspect source without overwriting Reynolds work.
+
+## Pre-automatic-discovery v1.3.0 baseline
+
+The original twelve-point Reynolds calibration build was committed and protected before replacing calibration with automatic screen discovery.
+
+- Baseline version: `1.3.0`
+- Baseline commit: `65d1f039da00499b9f4a76409f070c669f52ae86`
+- Local annotated tag: `baseline-v1.3.0-manual-calibration`
+- Baseline tests: 102/102 passed across 16 files
+- Baseline type check: passed
+- Rollback installer: `outputs/NHTSA Recall Assistant Quick Launch Setup v1.3.0.exe`
+
+This tag is local and has not been published. It provides an exact source rollback if automatic Reynolds discovery needs to be compared with or reverted to the manual-calibration build.

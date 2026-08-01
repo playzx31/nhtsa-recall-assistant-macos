@@ -1,5 +1,5 @@
 import { ipcRenderer } from "electron";
-import type { CalibrationPointStep, ReynoldsJobSnapshot, ReynoldsRendererApi, ReynoldsSettings, StartReynoldsJobRequest } from "./shared/contracts";
+import type { ReynoldsJobSnapshot, ReynoldsRendererApi, ReynoldsSettings, StartReynoldsJobRequest } from "./shared/contracts";
 
 export const reynoldsLookupApi: ReynoldsRendererApi = {
   getInitialState: () => ipcRenderer.invoke("reynolds:get-initial-state"),
@@ -8,9 +8,6 @@ export const reynoldsLookupApi: ReynoldsRendererApi = {
   inspectWorkbook: (path: string) => ipcRenderer.invoke("reynolds:inspect-workbook", path),
   selectOutputDirectory: (defaultPath: string) => ipcRenderer.invoke("reynolds:select-output-directory", defaultPath),
   saveSettings: (settings: ReynoldsSettings) => ipcRenderer.invoke("reynolds:save-settings", settings),
-  beginCalibration: () => ipcRenderer.invoke("reynolds:begin-calibration"),
-  captureCalibrationPoint: (step: CalibrationPointStep) => ipcRenderer.invoke("reynolds:capture-calibration-point", step),
-  resetCalibration: () => ipcRenderer.invoke("reynolds:reset-calibration"),
   start: (request: StartReynoldsJobRequest) => ipcRenderer.invoke("reynolds:start", request),
   pause: () => ipcRenderer.invoke("reynolds:pause"),
   resume: () => ipcRenderer.invoke("reynolds:resume"),

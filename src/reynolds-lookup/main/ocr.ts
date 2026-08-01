@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { nativeImage } from "electron";
 import { createWorker, OEM, PSM, type Worker } from "tesseract.js";
 import { analyzePhonePasses, type PhoneAnalysis } from "../shared/phone";
+import type { ReynoldsLayoutRecognition } from "./auto-discovery";
 
 // Vite emits Electron main-process chunks as CommonJS; __filename remains valid in both
 // development and packaged app.asar execution while import.meta.url does not.
@@ -26,6 +27,28 @@ export class LocalReynoldsOcr {
     const prepared = this.upscale(image, 2);
     const { data } = await worker.recognize(prepared);
     return { text: data.text.replace(/\s+/g, " ").trim(), confidence: data.confidence };
+  }
+
+  async recognizeLayout(image: Buffer): Promise<ReynoldsLayoutRecognition> {
+    const worker = await this.getWorker();
+    const scale = 2;
+    await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO, preserve_interword_spaces: "1", tessedit_char_whitelist: "" });
+    const { data } = await worker.recognize(this.upscale(image, scale), {}, { text: true, blocks: true });
+    const words = (data.blocks ?? []).flatMap((block) => block.paragraphs)
+      .flatMap((paragraph) => paragraph.lines)
+      .flatMap((line) => line.words)
+      .filter((word) => word.text.trim())
+      .map((word) => ({
+        text: word.text.trim(),
+        confidence: word.confidence,
+        rect: {
+          x: Math.max(0, Math.floor(word.bbox.x0 / scale)),
+          y: Math.max(0, Math.floor(word.bbox.y0 / scale)),
+          width: Math.max(1, Math.ceil((word.bbox.x1 - word.bbox.x0) / scale)),
+          height: Math.max(1, Math.ceil((word.bbox.y1 - word.bbox.y0) / scale)),
+        },
+      }));
+    return { text: data.text.replace(/\s+/g, " ").trim(), confidence: data.confidence, words };
   }
 
   async recognizeVin(image: Buffer): Promise<TextRecognition> {

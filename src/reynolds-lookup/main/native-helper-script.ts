@@ -120,6 +120,42 @@ function Write-Reply($id, $ok, $result, $errorMessage) {
   [Console]::Out.Flush()
 }
 
+function Get-AutomationElements($handle) {
+  try {
+    Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+    Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]([Int64]$handle))
+    if ($null -eq $root) { return @() }
+    $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $values = New-Object System.Collections.Generic.List[object]
+    $maximum = [Math]::Min($items.Count, 2500)
+    for ($index = 0; $index -lt $maximum; $index++) {
+      try {
+        $item = $items.Item($index)
+        $bounds = $item.Current.BoundingRectangle
+        if ($bounds.IsEmpty -or [double]::IsNaN($bounds.X) -or [double]::IsInfinity($bounds.X)) { continue }
+        $values.Add(@{
+          name = [string]$item.Current.Name
+          automationId = [string]$item.Current.AutomationId
+          controlType = [string]$item.Current.ControlType.ProgrammaticName
+          className = [string]$item.Current.ClassName
+          enabled = [bool]$item.Current.IsEnabled
+          keyboardFocusable = [bool]$item.Current.IsKeyboardFocusable
+          x = [int][Math]::Round($bounds.X)
+          y = [int][Math]::Round($bounds.Y)
+          width = [int][Math]::Round($bounds.Width)
+          height = [int][Math]::Round($bounds.Height)
+        })
+      } catch { continue }
+    }
+    return @($values)
+  } catch {
+    # Some remote/canvas Reynolds surfaces do not expose UI Automation. The main
+    # process then falls back to conservative local visual-anchor discovery.
+    return @()
+  }
+}
+
 while (($line = [Console]::In.ReadLine()) -ne $null) {
   if ([string]::IsNullOrWhiteSpace($line)) { continue }
   try {
@@ -131,6 +167,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
       'foreground' { @{ changed = [ReynoldsNative]::Foreground([IntPtr]([Int64]$request.handle)) } }
       'cursor' { $point = New-Object ReynoldsNative+POINT; [void][ReynoldsNative]::GetCursorPos([ref]$point); @{ x=$point.X; y=$point.Y } }
       'capture' { @{ png = [ReynoldsNative]::Capture([int]$request.x, [int]$request.y, [int]$request.width, [int]$request.height) } }
+      'automation' { @( Get-AutomationElements ([Int64]$request.handle) ) }
       'click' { [ReynoldsNative]::Click([int]$request.x, [int]$request.y); @{ sent=$true } }
       'selectAll' { [ReynoldsNative]::SelectAll(); @{ sent=$true } }
       'typeText' { [ReynoldsNative]::TypeText([string]$request.text); @{ sent=$true } }

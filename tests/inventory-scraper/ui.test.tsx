@@ -33,6 +33,7 @@ beforeEach(() => {
   } as unknown as InventoryRendererApi;
   const reynoldsApi = {
     getInitialState: vi.fn(async () => reynoldsState),
+    testConnection: vi.fn(async () => ({ supported: true, connected: false, message: "Waiting" })),
     onSnapshot: vi.fn(() => () => undefined),
   } as unknown as ReynoldsRendererApi;
   Object.defineProperty(window, "recallAssistant", { configurable: true, value: recallApi });
@@ -60,6 +61,8 @@ describe("application-area isolation", () => {
     await waitFor(() => expect(screen.getByText("v1.2.0")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: /Reynolds Phone Lookup/i }));
     expect(screen.getByText("Authorized Reynolds screen")).toBeTruthy();
+    expect(screen.getByText("No point calibration required")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Calibrate Screen/i })).toBeNull();
     expect(screen.getByText("Spreadsheet setup").closest(".app-area-hidden")).not.toBeNull();
     expect(container.querySelector(".inventory-dashboard")?.closest(".app-area-hidden")).not.toBeNull();
     expect(container.querySelector(".reynolds-dashboard")?.closest(".app-area-active")).not.toBeNull();

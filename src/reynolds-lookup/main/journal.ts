@@ -30,7 +30,8 @@ export interface ReynoldsJournal {
   errors: ReynoldsRowError[];
   logs: ReynoldsActivityEntry[];
   counts: ReynoldsCounts;
-  calibrationProfileId: string;
+  screenProfileId?: string;
+  calibrationProfileId?: string;
   lockedTransaction?: ReynoldsLockedTransaction;
 }
 

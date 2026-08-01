@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type {
-  CalibrationPointStep, ReynoldsActivityEntry, ReynoldsCompletedRow, ReynoldsCounts, ReynoldsInitialState,
-  ReynoldsJobSnapshot, ReynoldsRowError, ReynoldsRowStatus, ReynoldsSettings, ReynoldsWorkflowState, StartReynoldsJobRequest,
+  ReynoldsActivityEntry, ReynoldsCompletedRow, ReynoldsCounts, ReynoldsInitialState, ReynoldsJobSnapshot,
+  ReynoldsRowError, ReynoldsRowStatus, ReynoldsScreenProfile, ReynoldsSettings, ReynoldsWorkflowState, StartReynoldsJobRequest,
 } from "../shared/contracts";
 import { visualFingerprint } from "../shared/fingerprint";
 import { maskVin } from "../shared/phone";
 import { ReynoldsActionBudget, ReynoldsStateMachine } from "../shared/state-machine";
-import { ReynoldsCalibrationManager } from "./calibration";
+import { discoverReynoldsScreen, type ReynoldsLayoutRecognition } from "./auto-discovery";
 import type { ReynoldsJournal, ReynoldsLockedTransaction } from "./journal";
 import { ReynoldsJournalStore } from "./journal";
 import type { PhoneAnalysis } from "../shared/phone";
@@ -32,6 +32,7 @@ interface EngineDependencies {
 
 export interface ReynoldsOcrEngine {
   recognizeText(image: Buffer): Promise<{ text: string; confidence: number }>;
+  recognizeLayout(image: Buffer): Promise<ReynoldsLayoutRecognition>;
   recognizeVin(image: Buffer): Promise<{ text: string; confidence: number }>;
   recognizePhone(image: Buffer, minimumConfidence: number): Promise<PhoneAnalysis>;
   dispose(): Promise<void>;
@@ -45,7 +46,6 @@ function delay(milliseconds: number): Promise<void> { return new Promise((resolv
 function normalizedAnchor(value: string): string { return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
 
 export class ReynoldsJobEngine {
-  private readonly calibration = new ReynoldsCalibrationManager();
   private readonly machine = new ReynoldsStateMachine();
   private journal?: ReynoldsJournal;
   private settingsValue?: ReynoldsSettings;
@@ -55,7 +55,7 @@ export class ReynoldsJobEngine {
   private snapshotValue: ReynoldsJobSnapshot = {
     status: "idle", workflowState: "IDLE", updatedAt: new Date().toISOString(), searchTriggerCount: 0,
     ocrStatus: "idle", counts: { ...EMPTY_COUNTS }, logs: [], canResume: false,
-    connection: { supported: process.platform === "win32", connected: false, message: process.platform === "win32" ? "Open Reynolds and choose Test Connection." : "Reynolds Phone Lookup requires Windows." },
+    connection: { supported: process.platform === "win32", connected: false, message: process.platform === "win32" ? "Open Reynolds on Search Customers and Vehicles. Connection is automatic." : "Reynolds Phone Lookup requires Windows." },
   };
 
   constructor(private readonly dependencies: EngineDependencies) {}
@@ -96,54 +96,16 @@ export class ReynoldsJobEngine {
   }
 
   async testConnection(): Promise<ReynoldsJobSnapshot> {
-    const settings = this.settingsValue ?? await this.dependencies.settings.load();
-    this.snapshotValue.connection = await this.dependencies.driver.testConnection(settings.calibration);
-    this.touch();
-    return this.snapshot();
-  }
-
-  async beginCalibration(): Promise<ReynoldsJobSnapshot> {
-    this.assertIdleForSetup();
-    const connection = await this.dependencies.driver.beginCalibration();
-    this.snapshotValue.connection = connection;
-    if (!connection.connected || !connection.windowTitle || !connection.clientWidth || !connection.clientHeight || !connection.dpi) throw new Error(connection.message);
-    this.snapshotValue.calibrationDraft = this.calibration.begin(connection.windowTitle, connection.clientWidth, connection.clientHeight, connection.dpi);
-    this.log("info", "Guided Reynolds calibration started.", "For each step, choose Capture, then point at the requested corner during the three-second countdown. Do not click Reynolds.");
-    return this.snapshot();
-  }
-
-  async captureCalibrationPoint(step: CalibrationPointStep): Promise<ReynoldsJobSnapshot> {
-    this.assertIdleForSetup();
-    const point = await this.dependencies.driver.captureCursorPoint();
-    this.snapshotValue.calibrationDraft = this.calibration.capture(step, point);
-    if (!this.snapshotValue.calibrationDraft.nextStep) {
-      const profile = this.calibration.complete();
-      const settings = this.settingsValue ?? await this.dependencies.settings.load();
-      this.settingsValue = await this.dependencies.settings.save({ ...settings, calibration: profile });
-      this.snapshotValue.calibrationDraft = undefined;
-      this.calibration.reset();
-      this.log("success", "Reynolds screen calibration saved.", `Profile ${profile.id} is tied to ${profile.clientWidth}×${profile.clientHeight} at ${profile.dpi} DPI.`);
-    } else this.log("info", `Calibration point saved: ${step}.`);
-    return this.snapshot();
-  }
-
-  async resetCalibration(): Promise<ReynoldsJobSnapshot> {
-    this.assertIdleForSetup();
-    this.calibration.reset(); this.snapshotValue.calibrationDraft = undefined;
-    const settings = this.settingsValue ?? await this.dependencies.settings.load();
-    const { calibration: _removed, ...withoutCalibration } = settings;
-    this.settingsValue = await this.dependencies.settings.save(withoutCalibration);
-    this.log("warning", "Saved Reynolds calibration was removed.");
+    await this.connectAutomatically(false);
     return this.snapshot();
   }
 
   async start(request: StartReynoldsJobRequest): Promise<ReynoldsJobSnapshot> {
     if (this.running || this.snapshotValue.status === "running") throw new Error("A Reynolds job is already running.");
     if (process.platform !== "win32") throw new Error("Reynolds Phone Lookup requires Windows.");
+    const profile = await this.connectAutomatically(true);
     const settings = this.settingsValue ?? await this.dependencies.settings.load();
-    if (!settings.calibration) throw new Error("Calibrate the Reynolds screen before starting.");
-    const connection = await this.dependencies.driver.testConnection(settings.calibration);
-    if (!connection.connected) throw new Error(connection.message);
+    const connection = this.snapshotValue.connection;
     const inspection = await this.dependencies.workbook.inspect(request.workbookPath);
     const selectedSheet = inspection.sheets.find((sheet) => sheet.name === request.sheetName);
     if (!selectedSheet?.mapping) throw new Error(selectedSheet?.error ?? "The selected worksheet does not contain VIN and PHONE NUMBER headers.");
@@ -166,7 +128,7 @@ export class ReynoldsJobEngine {
     this.journal = {
       version: 1, id: randomUUID(), status: "running", createdAt: now, updatedAt: now, request,
       sourceWorkbookPath: request.workbookPath, outputPath: output.outputPath, auditReportPath: output.auditReportPath,
-      records, completed: [], errors: [], logs: [], counts, calibrationProfileId: settings.calibration.id,
+      records, completed: [], errors: [], logs: [], counts, screenProfileId: profile.id,
     };
     this.pauseRequested = false; this.stopRequested = false; this.machine.restore("READY");
     this.snapshotValue = {
@@ -200,15 +162,15 @@ export class ReynoldsJobEngine {
     if (this.running) return this.snapshot();
     if (!this.journal) this.journal = await this.dependencies.journals.active() ?? undefined;
     if (!this.journal) throw new Error("No interrupted Reynolds job is available.");
+    const profile = await this.connectAutomatically(true);
     const settings = this.settingsValue ?? await this.dependencies.settings.load();
-    if (!settings.calibration || settings.calibration.id !== this.journal.calibrationProfileId) throw new Error("The saved Reynolds calibration changed. Recalibrate and start a controlled new run.");
     if (this.journal.lockedTransaction) {
       const locked = this.journal.lockedTransaction;
       this.recordError(locked.row, locked.vin, "NEEDS_ATTENTION", "The application closed during an active Reynolds transaction. Search was not repeated; the row was preserved for review.", locked.searchTriggerCount);
       this.journal.lockedTransaction = undefined;
     }
-    const connection = await this.dependencies.driver.testConnection(settings.calibration);
-    if (!connection.connected) throw new Error(connection.message);
+    this.journal.screenProfileId = profile.id;
+    const connection = this.snapshotValue.connection;
     this.pauseRequested = false; this.stopRequested = false; this.journal.status = "running"; this.machine.restore("READY");
     this.snapshotValue = { ...this.snapshotValue, status: "running", workflowState: "READY", attentionMessage: undefined, canResume: false, connection };
     this.log("success", "Reynolds run resumed safely.", "Any interrupted active VIN was retained for review without an automatic second Search.");
@@ -224,7 +186,7 @@ export class ReynoldsJobEngine {
   }
 
   private async run(settings: ReynoldsSettings): Promise<void> {
-    if (!this.journal || !settings.calibration) return;
+    if (!this.journal || !settings.screenProfile) return;
     try {
       this.transition("PREFLIGHT");
       await this.verifyScreen(settings);
@@ -270,7 +232,7 @@ export class ReynoldsJobEngine {
   }
 
   private async processRecord(record: ReynoldsJobRecord, settings: ReynoldsSettings): Promise<void> {
-    const profile = settings.calibration!;
+    const profile = settings.screenProfile!;
     this.transition("LOCK_TRANSACTION");
     const transaction: ReynoldsLockedTransaction = {
       transactionId: randomUUID(), row: record.row, vin: record.vin, worksheetName: this.journal!.request.sheetName,
@@ -338,7 +300,7 @@ export class ReynoldsJobEngine {
   }
 
   private async waitForResult(record: ReynoldsJobRecord, settings: ReynoldsSettings, budget: ReynoldsActionBudget, baseline: string): Promise<{ kind: "no-record" | "result" }> {
-    const profile = settings.calibration!;
+    const profile = settings.screenProfile!;
     let lastFingerprint = "", stable = 0, changed = false;
     const deadline = Date.now() + settings.resultTimeoutMs;
     while (Date.now() < deadline) {
@@ -384,8 +346,58 @@ export class ReynoldsJobEngine {
     throw new AttentionError("Reynolds did not reach a stable recognized result. The VIN was not searched again beyond the one permitted exceptional retry.");
   }
 
+  private async connectAutomatically(required: true): Promise<ReynoldsScreenProfile>;
+  private async connectAutomatically(required: false): Promise<ReynoldsScreenProfile | undefined>;
+  private async connectAutomatically(required: boolean): Promise<ReynoldsScreenProfile | undefined> {
+    const connection = await this.dependencies.driver.testConnection();
+    if (!connection.connected || !connection.windowTitle || !connection.clientWidth || !connection.clientHeight || !connection.dpi) {
+      this.snapshotValue.connection = connection;
+      this.snapshotValue.ocrStatus = "idle";
+      this.emit();
+      if (required) throw new Error(connection.message);
+      return undefined;
+    }
+    this.snapshotValue.connection = { ...connection, connected: false, layoutReady: false, message: "Reynolds found. Locating the VIN field and Phone column automatically..." };
+    this.snapshotValue.ocrStatus = "loading";
+    this.emit();
+    try {
+      const image = await this.dependencies.driver.captureClient();
+      const [layout, automationElements] = await Promise.all([
+        this.dependencies.ocr.recognizeLayout(image),
+        this.dependencies.driver.automationElements(),
+      ]);
+      const profile = discoverReynoldsScreen({
+        windowTitle: connection.windowTitle,
+        clientWidth: connection.clientWidth,
+        clientHeight: connection.clientHeight,
+        dpi: connection.dpi,
+        layout,
+        automationElements,
+      });
+      const settings = this.settingsValue ?? await this.dependencies.settings.load();
+      this.settingsValue = await this.dependencies.settings.save({ ...settings, screenProfile: profile });
+      this.snapshotValue.connection = {
+        ...connection,
+        connected: true,
+        layoutReady: true,
+        locator: profile.vinLocator,
+        message: `Connected automatically. VIN and Phone areas found using ${profile.vinLocator === "accessibility" ? "Windows accessibility" : "visual screen anchors"}.`,
+      };
+      this.snapshotValue.ocrStatus = "verified";
+      this.emit();
+      return profile;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.snapshotValue.connection = { ...connection, connected: false, layoutReady: false, message };
+      this.snapshotValue.ocrStatus = "unreadable";
+      this.emit();
+      if (required) throw new Error(message);
+      return undefined;
+    }
+  }
+
   private async verifyScreen(settings: ReynoldsSettings): Promise<void> {
-    const profile = settings.calibration!;
+    const profile = settings.screenProfile!;
     const connection = await this.dependencies.driver.testConnection(profile);
     if (!connection.connected) throw new AttentionError(connection.message);
     const [indicator, pageTitle, phoneHeader] = await Promise.all([
@@ -394,10 +406,10 @@ export class ReynoldsJobEngine {
       this.dependencies.ocr.recognizeText(await this.dependencies.driver.capture(profile, profile.phoneHeaderRegion)),
     ]);
     const connectionText = normalizedAnchor(indicator.text), titleText = normalizedAnchor(pageTitle.text), phoneText = normalizedAnchor(phoneHeader.text);
-    const connectionReady = connectionText.includes("svc") && connectionText.includes("no appointment read") && connectionText.includes("era") && connectionText.includes("ignite") && connectionText.includes("01 01");
+    const connectionReady = connectionText.includes("svc") && connectionText.includes("no appointment read") && connectionText.includes("era") && connectionText.includes("ignite") && /(?:01 01|0101)/.test(connectionText);
     if (!connectionReady) throw new AttentionError("The expected (SVC - No Appointment Read) - ERA - IGNITE - 01/01 indicator was not visually confirmed.");
     if (!titleText.includes("search customers and vehicles")) throw new AttentionError("Search Customers and Vehicles was not visually confirmed. No Reynolds input was sent.");
-    if (!phoneText.includes("phone")) throw new AttentionError("The calibrated Phone header was not visually confirmed. No Reynolds input was sent.");
+    if (!phoneText.includes("phone")) throw new AttentionError("The automatically located Phone header was not visually confirmed. No Reynolds input was sent.");
   }
 
   private completeNonSearch(record: ReynoldsJobRecord, status: ReynoldsRowStatus, reason: string): void {
@@ -479,8 +491,6 @@ export class ReynoldsJobEngine {
 
   private emit(): void { this.touch(); this.dependencies.emit(this.snapshot()); }
   private touch(): void { this.snapshotValue.updatedAt = new Date().toISOString(); }
-  private assertIdleForSetup(): void { if (["running", "stopping"].includes(this.snapshotValue.status)) throw new Error("Stop or pause the Reynolds job before changing calibration."); }
-
   private async saveProgress(): Promise<void> {
     if (!this.journal) return;
     this.recalculateCounts();

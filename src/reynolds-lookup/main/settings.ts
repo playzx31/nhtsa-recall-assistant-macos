@@ -19,7 +19,13 @@ export class ReynoldsSettingsStore {
   private readonly file: string;
   constructor(root: string) { this.file = path.join(root, "settings.json"); }
   async load(): Promise<ReynoldsSettings> {
-    try { return reynoldsSettingsSchema.parse(JSON.parse(await fs.readFile(this.file, "utf8"))); }
+    try {
+      const raw = JSON.parse(await fs.readFile(this.file, "utf8")) as Record<string, unknown>;
+      // v1.3.0 stored a manual calibration. Preserve ordinary user settings while
+      // deliberately discarding those points so automatic discovery starts cleanly.
+      delete raw.calibration;
+      return reynoldsSettingsSchema.parse(raw);
+    }
     catch { return { ...DEFAULT_REYNOLDS_SETTINGS }; }
   }
   async save(settings: ReynoldsSettings): Promise<ReynoldsSettings> {

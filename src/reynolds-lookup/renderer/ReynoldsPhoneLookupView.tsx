@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, Clock3, Crosshair, FileSpreadsheet, FolderOpen, Info, Link2, Pause, Phone, Play, RotateCcw, ShieldCheck, Square, Target } from "lucide-react";
-import type { CalibrationPointStep, ReynoldsJobSnapshot, ReynoldsSettings, ReynoldsWorkbookInspection } from "../shared/contracts";
-import { CALIBRATION_STEPS } from "../shared/contracts";
+import { AlertTriangle, CheckCircle2, Clock3, FileSpreadsheet, FolderOpen, Info, Link2, Pause, Phone, Play, ShieldCheck, Square, Target } from "lucide-react";
+import type { ReynoldsJobSnapshot, ReynoldsSettings, ReynoldsWorkbookInspection } from "../shared/contracts";
 import "./reynolds-lookup.css";
 
 const DEFAULT_SETTINGS: ReynoldsSettings = {
@@ -11,16 +10,7 @@ const DEFAULT_SETTINGS: ReynoldsSettings = {
 const EMPTY_SNAPSHOT: ReynoldsJobSnapshot = {
   status: "idle", workflowState: "IDLE", updatedAt: new Date().toISOString(), searchTriggerCount: 0, ocrStatus: "idle",
   counts: { totalRows: 0, eligible: 0, processed: 0, phonesFound: 0, noRecords: 0, foundWithoutPhone: 0, multipleResults: 0, skippedExisting: 0, blankVins: 0, invalidVins: 0, needsReview: 0, errors: 0, remaining: 0 },
-  logs: [], canResume: false, connection: { supported: navigator.userAgent.includes("Windows"), connected: false, message: "Open Reynolds and choose Test Connection." },
-};
-
-const STEP_LABELS: Record<CalibrationPointStep, string> = {
-  connectionTopLeft: "connection indicator · top-left", connectionBottomRight: "connection indicator · bottom-right",
-  pageTitleTopLeft: "Search Customers and Vehicles title · top-left", pageTitleBottomRight: "Search Customers and Vehicles title · bottom-right",
-  vinTopLeft: "VIN input box · top-left", vinBottomRight: "VIN input box · bottom-right",
-  resultsTopLeft: "customer results grid · top-left", resultsBottomRight: "customer results grid · bottom-right",
-  phoneHeaderTopLeft: "Phone header · top-left", phoneHeaderBottomRight: "Phone header · bottom-right",
-  phoneDataTopLeft: "phone data area beneath Phone · top-left", phoneDataBottomRight: "phone data area beneath Phone · bottom-right",
+  logs: [], canResume: false, connection: { supported: navigator.userAgent.includes("Windows"), connected: false, message: "Open Reynolds on Search Customers and Vehicles. Connection is automatic." },
 };
 
 function parentDirectory(value: string): string { return value.replace(/[\\/][^\\/]+$/, ""); }
@@ -41,9 +31,7 @@ export function ReynoldsPhoneLookupView() {
 
   const sheet = useMemo(() => inspection?.sheets.find((item) => item.name === settings.sheetName), [inspection, settings.sheetName]);
   const active = snapshot.status === "running" || snapshot.status === "stopping";
-  const setupReady = Boolean(snapshot.connection.connected && settings.calibration && inspection && sheet?.mapping && settings.outputDirectory && (!sheet.existingPhones || settings.overwriteExisting));
-  const calibrationStep = snapshot.calibrationDraft?.nextStep;
-  const calibrationProgress = snapshot.calibrationDraft ? Object.keys(snapshot.calibrationDraft.points).length : settings.calibration ? CALIBRATION_STEPS.length : 0;
+  const setupReady = Boolean(snapshot.connection.supported && inspection && sheet?.mapping && settings.outputDirectory && (!sheet.existingPhones || settings.overwriteExisting));
   const progress = snapshot.counts.eligible ? Math.round(((snapshot.counts.eligible - snapshot.counts.remaining) / snapshot.counts.eligible) * 100) : 0;
 
   async function perform<T>(operation: () => Promise<T>, onSuccess?: (value: T) => void) {
@@ -75,12 +63,6 @@ export function ReynoldsPhoneLookupView() {
     });
   }
 
-  async function refreshSettings(snapshotValue: ReynoldsJobSnapshot) {
-    setSnapshot(snapshotValue);
-    const initial = await window.reynoldsLookup.getInitialState();
-    setSettings(initial.settings);
-  }
-
   async function start(mode: "one" | "five" | "full") {
     if (!inspection || !sheet?.mapping) return;
     if (mode === "full" && !window.confirm("Start the full Reynolds phone run? Do not use the mouse or keyboard until the run pauses or stops.")) return;
@@ -93,12 +75,11 @@ export function ReynoldsPhoneLookupView() {
     {snapshot.attentionMessage && <div className="reynolds-attention"><AlertTriangle size={19} /><div><strong>Reynolds needs attention</strong><span>{snapshot.attentionMessage}</span></div>{snapshot.canResume && <button className="button warning" disabled={busy} onClick={() => void perform(() => window.reynoldsLookup.resume(), setSnapshot)}><Play size={14} /> Resume remaining rows</button>}</div>}
 
     <section className="panel reynolds-panel reynolds-connect-panel">
-      <div className="section-heading"><div><span className="eyebrow">1 · Connect & calibrate</span><h2>Authorized Reynolds screen</h2></div><Target size={18} /></div>
+      <div className="section-heading"><div><span className="eyebrow">1 · Automatic connection</span><h2>Authorized Reynolds screen</h2></div><Target size={18} /></div>
       <div className="reynolds-panel-body">
         <div className={`reynolds-connection ${snapshot.connection.connected ? "connected" : ""}`}><div className="reynolds-connection-icon">{snapshot.connection.connected ? <CheckCircle2 size={20} /> : <Link2 size={20} />}</div><div><strong>{snapshot.connection.connected ? "ERA-IGNITE window found" : "Waiting for Reynolds"}</strong><span>{snapshot.connection.message}</span>{snapshot.connection.windowTitle && <small>{snapshot.connection.windowTitle}</small>}</div></div>
-        <div className="reynolds-action-row"><button className="button secondary" disabled={busy || active || !snapshot.connection.supported} onClick={() => void perform(() => window.reynoldsLookup.testConnection(), (connection) => setSnapshot((current) => ({ ...current, connection })))}><Link2 size={14} /> Test Connection</button><button className="button secondary" disabled={busy || active || !snapshot.connection.supported} onClick={() => void perform(() => window.reynoldsLookup.beginCalibration(), setSnapshot)}><Crosshair size={14} /> Calibrate Screen</button>{settings.calibration && <button className="button secondary" disabled={busy || active} onClick={() => void perform(() => window.reynoldsLookup.resetCalibration(), (value) => void refreshSettings(value))}><RotateCcw size={14} /> Reset</button>}</div>
-        <div className="reynolds-calibration-status"><div><span>Calibration</span><strong>{settings.calibration ? "Saved" : snapshot.calibrationDraft ? "In progress" : "Required"}</strong></div><div className="reynolds-calibration-track"><span style={{ width: `${Math.round((calibrationProgress / CALIBRATION_STEPS.length) * 100)}%` }} /></div><small>{calibrationProgress}/{CALIBRATION_STEPS.length} points</small></div>
-        {calibrationStep && <div className="reynolds-calibration-step"><Crosshair size={18} /><div><strong>Point at: {STEP_LABELS[calibrationStep]}</strong><span>Choose Capture. Reynolds will come forward. Move the pointer to this corner during the three-second countdown—do not click.</span></div><button className="button primary" disabled={busy} onClick={() => void perform(() => window.reynoldsLookup.captureCalibrationPoint(calibrationStep), (value) => void refreshSettings(value))}>Capture point</button></div>}
+        <div className="reynolds-action-row"><button className="button secondary" disabled={busy || active || !snapshot.connection.supported} onClick={() => void perform(() => window.reynoldsLookup.testConnection(), (connection) => setSnapshot((current) => ({ ...current, connection })))}><Link2 size={14} /> Connect Now Automatically</button></div>
+        <div className={`reynolds-auto-detection ${snapshot.connection.layoutReady ? "ready" : ""}`}><Target size={17} /><div><strong>{snapshot.connection.layoutReady ? "VIN field and Phone column located" : "No point calibration required"}</strong><span>The app finds the page, VIN input, results grid, and Phone column itself. It checks them again before every run.</span></div>{snapshot.connection.locator && <small>{snapshot.connection.locator === "accessibility" ? "Windows accessibility" : "Local visual anchors"}</small>}</div>
       </div>
     </section>
 
@@ -118,7 +99,7 @@ export function ReynoldsPhoneLookupView() {
       <div className="reynolds-panel-body">
         <div className="reynolds-no-input"><ShieldCheck size={18} /><div><strong>Do not use the mouse or keyboard while Reynolds automation is active.</strong><span>The app will pause if Reynolds loses focus. Search is activated once in the normal workflow and result rows are never clicked.</span></div></div>
         <div className="reynolds-run-buttons"><button className="button primary" disabled={!setupReady || busy || active} onClick={() => void start("one")}><Play size={14} /> Test One VIN</button><button className="button secondary" disabled={!setupReady || busy || active} onClick={() => void start("five")}><Play size={14} /> Test First Five</button><button className="button secondary" disabled={!setupReady || busy || active} onClick={() => void start("full")}><FileSpreadsheet size={14} /> Start Full Run</button></div>
-        {!setupReady && <p className="reynolds-hint">Connect and calibrate Reynolds, then select a valid workbook and output folder.</p>}
+        {!setupReady && <p className="reynolds-hint">Open Search Customers and Vehicles, then select a valid workbook and output folder. Starting a test connects automatically.</p>}
       </div>
     </section>
 

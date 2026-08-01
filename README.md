@@ -4,13 +4,13 @@ Desktop workflow with three isolated areas: sequential visible NHTSA/Ford VIN ca
 
 ## Quick launch on Windows
 
-The current local v1.3.0 handoff provides a versioned installer and portable executable. Double-click the installer and finish setup; no command prompt or developer tools are required. The published [v1.2.1 Windows Quick Launch release](https://github.com/playzx31/vin-recall-look-up-/releases/tag/v1.2.1-windows-quick-launch) remains the rollback installer until a v1.3.0 release is explicitly requested.
+The current local v1.3.1 handoff provides a versioned installer and portable executable. Double-click the installer and finish setup; no command prompt or developer tools are required. The published [v1.2.1 Windows Quick Launch release](https://github.com/playzx31/vin-recall-look-up-/releases/tag/v1.2.1-windows-quick-launch) remains the published rollback installer until a newer release is explicitly requested. The exact pre-change v1.3.0 source is protected by the local `baseline-v1.3.0-manual-calibration` tag.
 
 ## Application areas
 
 - **Recall Tester** is the existing VIN campaign workflow. Its row binding, workbook writing, recall classification, journal, and browser behavior remain separate from the scraper.
 - **Inventory Scraper** accepts one or more public dealership website addresses, makes a bounded sequential inventory-discovery attempt, retains only validated Ford VIN records, supports review/removal, and exports a workbook that the Recall Tester can open without manual column editing.
-- **Reynolds Phone Lookup** is a Windows-only calibrated workflow for an authorized open ERA-IGNITE **Search Customers and Vehicles** screen. It enters one locked workbook VIN, sends F5 once, clicks no result, passively recognizes only the Phone column locally, reverifies the Excel VIN, and atomically writes the phone as text.
+- **Reynolds Phone Lookup** is a Windows-only automatically located workflow for an authorized open ERA-IGNITE **Search Customers and Vehicles** screen. It detects the VIN field/results grid/Phone column itself, enters one locked workbook VIN, sends F5 once, clicks no result, passively recognizes only the Phone column locally, reverifies the Excel VIN, and atomically writes the phone as text. No point calibration is required.
 
 The scraper is deliberately conservative. A blocked, timed-out, incomplete, or unfamiliar site is reported as such; it is never described as a successful zero-inventory scrape. It does not sign in, bypass CAPTCHA, evade access controls, or use private endpoints.
 

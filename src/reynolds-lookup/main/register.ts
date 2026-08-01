@@ -1,8 +1,9 @@
 import path from "node:path";
 import { dialog, ipcMain, shell, type BrowserWindow } from "electron";
 import type { PhoneAnalysis } from "../shared/phone";
+import type { ReynoldsLayoutRecognition } from "./auto-discovery";
 import type { ReynoldsSettings, StartReynoldsJobRequest } from "../shared/contracts";
-import { calibrationStepSchema, outputDirectorySchema, outputKindSchema, reynoldsSettingsSchema, startReynoldsJobSchema, workbookPathSchema } from "../shared/schemas";
+import { outputDirectorySchema, outputKindSchema, reynoldsSettingsSchema, startReynoldsJobSchema, workbookPathSchema } from "../shared/schemas";
 import { ReynoldsJobEngine, type ReynoldsOcrEngine } from "./job-engine";
 import { ReynoldsJournalStore } from "./journal";
 import type { ReynoldsScreenDriver } from "./screen-driver";
@@ -22,6 +23,7 @@ interface RegisterOptions {
 class UnsupportedOcr implements ReynoldsOcrEngine {
   private error(): never { throw new Error("Local Reynolds screen recognition requires Windows."); }
   recognizeText(): Promise<{ text: string; confidence: number }> { return Promise.reject(this.error()); }
+  recognizeLayout(): Promise<ReynoldsLayoutRecognition> { return Promise.reject(this.error()); }
   recognizeVin(): Promise<{ text: string; confidence: number }> { return Promise.reject(this.error()); }
   recognizePhone(): Promise<PhoneAnalysis> { return Promise.reject(this.error()); }
   dispose(): Promise<void> { return Promise.resolve(); }
@@ -69,9 +71,6 @@ export async function registerReynoldsLookupModule(options: RegisterOptions): Pr
     return selected.canceled ? null : selected.filePaths[0] ?? null;
   });
   ipcMain.handle("reynolds:save-settings", async (_event, value: unknown) => engine.saveSettings(reynoldsSettingsSchema.parse(value) as ReynoldsSettings));
-  ipcMain.handle("reynolds:begin-calibration", async () => engine.beginCalibration());
-  ipcMain.handle("reynolds:capture-calibration-point", async (_event, value: unknown) => engine.captureCalibrationPoint(calibrationStepSchema.parse(value)));
-  ipcMain.handle("reynolds:reset-calibration", async () => engine.resetCalibration());
   ipcMain.handle("reynolds:start", async (_event, value: unknown) => engine.start(startReynoldsJobSchema.parse(value) as StartReynoldsJobRequest));
   ipcMain.handle("reynolds:pause", async () => engine.pause());
   ipcMain.handle("reynolds:resume", async () => engine.resume());

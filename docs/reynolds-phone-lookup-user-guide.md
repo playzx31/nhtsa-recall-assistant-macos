@@ -6,10 +6,10 @@ It never logs in for you, opens a customer, clicks a result row, copies customer
 
 ## Install and open
 
-1. Double-click `NHTSA-Recall-Assistant-Setup-1.3.0-x64.exe`.
+1. Double-click `NHTSA-Recall-Assistant-Setup-1.3.1-x64.exe`.
 2. If Windows SmartScreen appears for the unsigned local build, choose **More info**, verify the filename, and choose **Run anyway** only if the file came from the trusted project handoff.
 3. Finish the installer. Use the Desktop or Start Menu shortcut.
-4. Confirm the version badge shows `v1.3.0` and choose **Reynolds Phone Lookup**.
+4. Confirm the version badge shows `v1.3.1` and choose **Reynolds Phone Lookup**.
 
 No terminal, Node, Python, OCR installation, or development tools are required.
 
@@ -19,19 +19,19 @@ No terminal, Node, Python, OCR installation, or development tools are required.
 2. Navigate to **Search Customers and Vehicles** and stay on that screen.
 3. Confirm the upper-left indicator contains `(SVC - No Appointment Read) - ERA - IGNITE - 01/01`.
 4. Keep the Search Criteria area, `VIN` field, **Search (F5)**, customer results grid, and **Phone** header visible.
-5. Return to the Reynolds tab and choose **Test Connection**.
+5. Return to the Reynolds tab. Starting **Test One VIN** connects automatically; **Connect Now Automatically** is available as an optional preflight check.
 
-## Calibrate the screen
+## Automatic screen detection
 
-Calibration stores regions relative to the Reynolds client window and is tied to the window size and Windows display scaling.
+There is no point-by-point calibration. When the Reynolds tab opens or a run starts, the application brings the authorized ERA-IGNITE window forward briefly and locally identifies:
 
-1. Choose **Calibrate Screen**.
-2. For each requested target, choose **Capture point**.
-3. Reynolds comes forward. During the three-second countdown, move the pointer to the requested corner and leave it there. Do not click.
-4. Capture top-left and bottom-right corners for the connection indicator, page title, VIN input, results grid, Phone header, and phone data beneath Phone.
-5. After point 12, the calibration saves automatically.
+- The ERA-IGNITE connection indicator
+- **Search Customers and Vehicles**
+- The `VIN` label and adjacent input field
+- The customer results grid
+- The `Phone` header and the narrow data area ending before `Type`
 
-Use tight rectangles. The Phone data rectangle must not include Name, Address, Email, or neighboring columns. If the Reynolds window moves, resizes, or changes DPI, the job pauses and requests recalibration.
+Windows accessibility information is preferred. If Reynolds does not expose the input as an accessible control, local OCR screen anchors locate it visually. Nothing is clicked during detection. If any required anchor is missing or ambiguous, the application pauses without sending a VIN. If the Reynolds window size or display scaling changes during a run, pause and choose **Reconnect Automatically**.
 
 ## Prepare the workbook
 
@@ -46,7 +46,7 @@ Close the workbook in Excel before starting. The application creates a timestamp
 3. Begin with **Test One VIN**, then **Test First Five**.
 4. Use **Start Full Run** only after those controlled tests are satisfactory.
 
-Do not use the mouse or keyboard while a run is active. Normal per-VIN input is limited to focusing the calibrated VIN box, selecting/replacing the VIN, visually verifying it, and sending F5 exactly once. No input is sent while the result is classified. The result row and Phone cell are never clicked.
+Do not use the mouse or keyboard while a run is active. Normal per-VIN input is limited to focusing the automatically located VIN box, selecting/replacing the VIN, visually verifying it, and sending F5 exactly once. No input is sent while the result is classified. The result row and Phone cell are never clicked.
 
 ## Result meanings
 
@@ -71,4 +71,3 @@ If Excel locks the output, close it and resume. Do not use a blank phone cell as
 ## Privacy
 
 All capture and OCR stay local. Logs contain masked VINs/phones and never store names, addresses, emails, credentials, cookies, or full Reynolds screenshots. The complete phone belongs only in the protected output workbook.
-

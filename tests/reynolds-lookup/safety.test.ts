@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { analyzePhonePasses, maskPhone, normalizePhoneCandidate, phoneCandidates } from "../../src/reynolds-lookup/shared/phone";
 import { canTransition, ReynoldsActionBudget, ReynoldsStateMachine } from "../../src/reynolds-lookup/shared/state-machine";
 import { visualFingerprint } from "../../src/reynolds-lookup/shared/fingerprint";
-import { calibrationProfileSchema, reynoldsSettingsSchema, startReynoldsJobSchema } from "../../src/reynolds-lookup/shared/schemas";
+import { reynoldsSettingsSchema, screenProfileSchema, startReynoldsJobSchema } from "../../src/reynolds-lookup/shared/schemas";
 
 describe("Reynolds safety rules", () => {
   it("enforces valid state transitions and blocks direct writes", () => {
@@ -25,7 +25,7 @@ describe("Reynolds safety rules", () => {
     expect(() => budget.recordSearch(true)).toThrow(/exhausted/);
   });
 
-  it("blocks every click target except the calibrated VIN field and Search control", () => {
+  it("blocks every click target except the automatically located VIN field and Search control", () => {
     const budget = new ReynoldsActionBudget();
     expect(() => budget.assertClickTarget("vin")).not.toThrow();
     expect(() => budget.assertClickTarget("search")).not.toThrow();
@@ -68,18 +68,18 @@ describe("local phone parsing", () => {
 });
 
 describe("strict IPC input schemas", () => {
-  const profile = { id: "profile-1", createdAt: new Date().toISOString(), windowTitle: "ERA - IGNITE", clientWidth: 1400, clientHeight: 900, dpi: 120, connectionRegion: { x: 10, y: 10, width: 200, height: 40 }, pageTitleRegion: { x: 10, y: 60, width: 300, height: 40 }, vinInputRegion: { x: 500, y: 200, width: 200, height: 30 }, resultsRegion: { x: 20, y: 300, width: 1200, height: 400 }, phoneHeaderRegion: { x: 700, y: 310, width: 120, height: 30 }, phoneDataRegion: { x: 700, y: 345, width: 120, height: 220 } };
+  const profile = { id: "profile-1", discoveredAt: new Date().toISOString(), source: "automatic" as const, vinLocator: "accessibility" as const, confidence: 0.95, windowTitle: "ERA - IGNITE", clientWidth: 1400, clientHeight: 900, dpi: 120, connectionRegion: { x: 10, y: 10, width: 200, height: 40 }, pageTitleRegion: { x: 10, y: 60, width: 300, height: 40 }, vinInputRegion: { x: 500, y: 200, width: 200, height: 30 }, vinClickPoint: { x: 600, y: 215 }, resultsRegion: { x: 20, y: 300, width: 1200, height: 400 }, phoneHeaderRegion: { x: 700, y: 310, width: 120, height: 30 }, phoneDataRegion: { x: 700, y: 345, width: 120, height: 220 } };
   it("accepts bounded settings and rejects unknown renderer fields", () => {
-    const settings = { outputDirectory: "C:\\Output", sheetName: "Sheet1", overwriteExisting: false, pollIntervalMs: 650, resultTimeoutMs: 30_000, stableConfirmations: 3, maximumVinEntryRetries: 2, minimumOcrConfidence: 80, multipleResultsPolicy: "first-confident", calibration: profile };
-    expect(reynoldsSettingsSchema.parse(settings).calibration?.id).toBe("profile-1");
+    const settings = { outputDirectory: "C:\\Output", sheetName: "Sheet1", overwriteExisting: false, pollIntervalMs: 650, resultTimeoutMs: 30_000, stableConfirmations: 3, maximumVinEntryRetries: 2, minimumOcrConfidence: 80, multipleResultsPolicy: "first-confident", screenProfile: profile };
+    expect(reynoldsSettingsSchema.parse(settings).screenProfile?.id).toBe("profile-1");
     expect(() => reynoldsSettingsSchema.parse({ ...settings, arbitraryCommand: "click results" })).toThrow();
   });
   it("rejects unsupported workbook formats and unknown start fields", () => {
     expect(() => startReynoldsJobSchema.parse({ workbookPath: "input.xls", sheetName: "Sheet1", outputDirectory: "C:\\Output", mode: "one", overwriteExisting: false })).toThrow(/xlsx/);
     expect(() => startReynoldsJobSchema.parse({ workbookPath: "input.xlsx", sheetName: "Sheet1", outputDirectory: "C:\\Output", mode: "one", overwriteExisting: false, clickRow: true })).toThrow();
   });
-  it("requires every calibrated rectangle to remain finite and positive", () => {
-    expect(calibrationProfileSchema.parse(profile).vinInputRegion.width).toBe(200);
-    expect(() => calibrationProfileSchema.parse({ ...profile, phoneDataRegion: { x: 0, y: 0, width: 0, height: 20 } })).toThrow();
+  it("requires every automatically discovered rectangle to remain finite and positive", () => {
+    expect(screenProfileSchema.parse(profile).vinInputRegion.width).toBe(200);
+    expect(() => screenProfileSchema.parse({ ...profile, phoneDataRegion: { x: 0, y: 0, width: 0, height: 20 } })).toThrow();
   });
 });

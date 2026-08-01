@@ -37,26 +37,12 @@ export type ReynoldsRowStatus = "FOUND_PHONE" | "FOUND_NO_PHONE" | "NO_RECORD" |
 export interface ReynoldsPoint { x: number; y: number }
 export interface ReynoldsRect extends ReynoldsPoint { width: number; height: number }
 
-export type CalibrationPointStep =
-  | "connectionTopLeft" | "connectionBottomRight"
-  | "pageTitleTopLeft" | "pageTitleBottomRight"
-  | "vinTopLeft" | "vinBottomRight"
-  | "resultsTopLeft" | "resultsBottomRight"
-  | "phoneHeaderTopLeft" | "phoneHeaderBottomRight"
-  | "phoneDataTopLeft" | "phoneDataBottomRight";
-
-export const CALIBRATION_STEPS: CalibrationPointStep[] = [
-  "connectionTopLeft", "connectionBottomRight",
-  "pageTitleTopLeft", "pageTitleBottomRight",
-  "vinTopLeft", "vinBottomRight",
-  "resultsTopLeft", "resultsBottomRight",
-  "phoneHeaderTopLeft", "phoneHeaderBottomRight",
-  "phoneDataTopLeft", "phoneDataBottomRight",
-];
-
-export interface ReynoldsCalibrationProfile {
+export interface ReynoldsScreenProfile {
   id: string;
-  createdAt: string;
+  discoveredAt: string;
+  source: "automatic";
+  vinLocator: "accessibility" | "visual-anchor";
+  confidence: number;
   windowTitle: string;
   clientWidth: number;
   clientHeight: number;
@@ -64,18 +50,10 @@ export interface ReynoldsCalibrationProfile {
   connectionRegion: ReynoldsRect;
   pageTitleRegion: ReynoldsRect;
   vinInputRegion: ReynoldsRect;
+  vinClickPoint: ReynoldsPoint;
   resultsRegion: ReynoldsRect;
   phoneHeaderRegion: ReynoldsRect;
   phoneDataRegion: ReynoldsRect;
-}
-
-export interface ReynoldsCalibrationDraft {
-  windowTitle: string;
-  clientWidth: number;
-  clientHeight: number;
-  dpi: number;
-  points: Partial<Record<CalibrationPointStep, ReynoldsPoint>>;
-  nextStep?: CalibrationPointStep;
 }
 
 export interface ReynoldsConnectionStatus {
@@ -86,6 +64,8 @@ export interface ReynoldsConnectionStatus {
   clientWidth?: number;
   clientHeight?: number;
   dpi?: number;
+  layoutReady?: boolean;
+  locator?: ReynoldsScreenProfile["vinLocator"];
 }
 
 export interface ReynoldsColumnMapping {
@@ -122,7 +102,7 @@ export interface ReynoldsSettings {
   maximumVinEntryRetries: number;
   minimumOcrConfidence: number;
   multipleResultsPolicy: "first-confident";
-  calibration?: ReynoldsCalibrationProfile;
+  screenProfile?: ReynoldsScreenProfile;
 }
 
 export interface StartReynoldsJobRequest {
@@ -197,7 +177,6 @@ export interface ReynoldsJobSnapshot {
   logs: ReynoldsActivityEntry[];
   canResume: boolean;
   connection: ReynoldsConnectionStatus;
-  calibrationDraft?: ReynoldsCalibrationDraft;
 }
 
 export interface ReynoldsInitialState {
@@ -213,9 +192,6 @@ export interface ReynoldsRendererApi {
   inspectWorkbook(path: string): Promise<ReynoldsWorkbookInspection>;
   selectOutputDirectory(defaultPath: string): Promise<string | null>;
   saveSettings(settings: ReynoldsSettings): Promise<ReynoldsSettings>;
-  beginCalibration(): Promise<ReynoldsJobSnapshot>;
-  captureCalibrationPoint(step: CalibrationPointStep): Promise<ReynoldsJobSnapshot>;
-  resetCalibration(): Promise<ReynoldsJobSnapshot>;
   start(request: StartReynoldsJobRequest): Promise<ReynoldsJobSnapshot>;
   pause(): Promise<ReynoldsJobSnapshot>;
   resume(): Promise<ReynoldsJobSnapshot>;
