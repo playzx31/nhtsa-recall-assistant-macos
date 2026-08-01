@@ -3,7 +3,7 @@ import { analyzePhonePasses, maskPhone, normalizePhoneCandidate, phoneCandidates
 import { canTransition, ReynoldsActionBudget, ReynoldsStateMachine } from "../../src/reynolds-lookup/shared/state-machine";
 import { visualFingerprint } from "../../src/reynolds-lookup/shared/fingerprint";
 import { reynoldsSettingsSchema, screenProfileSchema, startReynoldsJobSchema } from "../../src/reynolds-lookup/shared/schemas";
-import { classifyReynoldsResultsText } from "../../src/reynolds-lookup/main/job-engine";
+import { classifyReynoldsResultsText, hasVerifiedVinRecognition, reynoldsResultsHeaderBand, reynoldsVinTextRegion } from "../../src/reynolds-lookup/main/job-engine";
 
 describe("Reynolds safety rules", () => {
   it("enforces valid state transitions and blocks direct writes", () => {
@@ -41,9 +41,28 @@ describe("Reynolds safety rules", () => {
 
   it("validates Phone from the full results-grid text without requiring a tiny header-only OCR pass", () => {
     expect(classifyReynoldsResultsText("Name ID Name Address City/State Phone Type Zip Code Email")).toBe("result-grid");
+    expect(classifyReynoldsResultsText("Name ID Name Address City/State Type Zip Code Email")).toBe("result-grid");
     expect(classifyReynoldsResultsText("No records were found that match the search criteria.")).toBe("no-record");
     expect(classifyReynoldsResultsText("Loading customer results")).toBe("loading");
     expect(classifyReynoldsResultsText("Search Criteria VIN License Stock")).toBe("unknown");
+  });
+
+  it("reverifies the wide results header without scanning the tall blank results pane", () => {
+    const profile = { resultsRegion: { x: 20, y: 300, width: 1200, height: 400 } } as Parameters<typeof reynoldsResultsHeaderBand>[0];
+    expect(reynoldsResultsHeaderBand(profile)).toEqual({ x: 20, y: 300, width: 1200, height: 72 });
+  });
+
+  it("reads VIN text inside the input border while keeping the crop within the verified field", () => {
+    const profile = { vinInputRegion: { x: 811, y: 171, width: 231, height: 30 } } as Parameters<typeof reynoldsVinTextRegion>[0];
+    expect(reynoldsVinTextRegion(profile)).toEqual({ x: 817, y: 174, width: 219, height: 24 });
+  });
+
+  it("accepts one high-confidence exact VIN or two independent exact reads, never one low-confidence guess", () => {
+    const vin = "1FTFX1EF7HKE23408";
+    expect(hasVerifiedVinRecognition(vin, [{ text: vin, confidence: 89 }])).toBe(true);
+    expect(hasVerifiedVinRecognition(vin, [{ text: vin, confidence: 3 }])).toBe(false);
+    expect(hasVerifiedVinRecognition(vin, [{ text: vin, confidence: 3 }, { text: vin, confidence: 0 }])).toBe(true);
+    expect(hasVerifiedVinRecognition(vin, [{ text: vin, confidence: 3 }, { text: "1FTFX1EF7HKE23409", confidence: 99 }])).toBe(false);
   });
 });
 

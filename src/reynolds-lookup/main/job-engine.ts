@@ -49,8 +49,34 @@ export function classifyReynoldsResultsText(value: string): "no-record" | "loadi
   const text = normalizedAnchor(value);
   if (text.includes("no records were found that match the search criteria")) return "no-record";
   if (text.includes("loading") || text.includes("searching")) return "loading";
-  if (text.includes("phone")) return "result-grid";
+  const hasStructuredGrid = text.includes("name") && text.includes("address") && text.includes("type") && (text.includes("zip code") || text.includes("email"));
+  if (text.includes("phone") || hasStructuredGrid) return "result-grid";
   return "unknown";
+}
+
+export function reynoldsResultsHeaderBand(profile: ReynoldsScreenProfile): ReynoldsScreenProfile["resultsRegion"] {
+  return {
+    x: profile.resultsRegion.x,
+    y: profile.resultsRegion.y,
+    width: profile.resultsRegion.width,
+    height: Math.min(profile.resultsRegion.height, 72),
+  };
+}
+
+export function reynoldsVinTextRegion(profile: ReynoldsScreenProfile): ReynoldsScreenProfile["vinInputRegion"] {
+  const horizontalInset = Math.min(6, Math.floor(profile.vinInputRegion.width / 10));
+  const verticalInset = Math.min(3, Math.floor(profile.vinInputRegion.height / 6));
+  return {
+    x: profile.vinInputRegion.x + horizontalInset,
+    y: profile.vinInputRegion.y + verticalInset,
+    width: Math.max(1, profile.vinInputRegion.width - horizontalInset * 2),
+    height: Math.max(1, profile.vinInputRegion.height - verticalInset * 2),
+  };
+}
+
+export function hasVerifiedVinRecognition(expectedVin: string, samples: Array<{ text: string; confidence: number }>): boolean {
+  const exact = samples.filter((sample) => sample.text === expectedVin);
+  return exact.some((sample) => sample.confidence >= 65) || exact.length >= 2;
 }
 
 export class ReynoldsJobEngine {
@@ -257,10 +283,16 @@ export class ReynoldsJobEngine {
     for (let attempt = 1; attempt <= settings.maximumVinEntryRetries; attempt += 1) {
       if (attempt === 1) this.transition("FOCUS_VIN_FIELD");
       this.transition("ENTER_VIN"); await this.dependencies.driver.replaceVin(profile, record.vin, budget);
-      this.transition("VERIFY_ENTERED_VIN"); await delay(350);
-      this.snapshotValue.ocrStatus = "reading"; this.emit();
-      const recognized = await this.dependencies.ocr.recognizeVin(await this.dependencies.driver.capture(profile, profile.vinInputRegion));
-      if (recognized.text === record.vin && recognized.confidence >= 65) { entered = true; break; }
+      this.transition("VERIFY_ENTERED_VIN");
+      const verificationSamples: Array<{ text: string; confidence: number }> = [];
+      for (let frame = 0; frame < 2; frame += 1) {
+        await delay(frame === 0 ? 500 : 280);
+        this.snapshotValue.ocrStatus = "reading"; this.emit();
+        const recognized = await this.dependencies.ocr.recognizeVin(await this.dependencies.driver.capture(profile, reynoldsVinTextRegion(profile)));
+        verificationSamples.push(recognized);
+        if (hasVerifiedVinRecognition(record.vin, verificationSamples)) { entered = true; break; }
+      }
+      if (entered) break;
     }
     if (!entered) throw new AttentionError("The VIN field could not be visually verified. Search was not activated.");
     this.snapshotValue.ocrStatus = "verified";
@@ -328,9 +360,13 @@ export class ReynoldsJobEngine {
       // false failures on the real Reynolds workstation even after discovery had
       // correctly found the Phone/Type column boundary.
       if (resultState === "result-grid") return { kind: "result" };
+      const headerState = classifyReynoldsResultsText((await this.dependencies.ocr.recognizeText(
+        await this.dependencies.driver.capture(profile, reynoldsResultsHeaderBand(profile)),
+      )).text);
+      if (headerState === "result-grid") return { kind: "result" };
     }
     if (!changed && this.journal!.lockedTransaction?.searchTriggerCount === 1) {
-      const vin = await this.dependencies.ocr.recognizeVin(await this.dependencies.driver.capture(profile, profile.vinInputRegion));
+      const vin = await this.dependencies.ocr.recognizeVin(await this.dependencies.driver.capture(profile, reynoldsVinTextRegion(profile)));
       if (vin.text !== record.vin) throw new AttentionError("The Reynolds VIN field changed before the exceptional retry. Search was not repeated.");
       await this.verifyScreen(settings);
       this.transition("RETRY_SEARCH");
@@ -351,6 +387,10 @@ export class ReynoldsJobEngine {
         if (resultState === "no-record") return { kind: "no-record" };
         if (resultState === "loading") continue;
         if (resultState === "result-grid") return { kind: "result" };
+        const headerState = classifyReynoldsResultsText((await this.dependencies.ocr.recognizeText(
+          await this.dependencies.driver.capture(profile, reynoldsResultsHeaderBand(profile)),
+        )).text);
+        if (headerState === "result-grid") return { kind: "result" };
       }
     }
     throw new AttentionError("Reynolds did not reach a stable recognized result. The VIN was not searched again beyond the one permitted exceptional retry.");
@@ -371,19 +411,29 @@ export class ReynoldsJobEngine {
     this.snapshotValue.ocrStatus = "loading";
     this.emit();
     try {
-      const image = await this.dependencies.driver.captureClient();
-      const [layout, automationElements] = await Promise.all([
-        this.dependencies.ocr.recognizeLayout(image),
-        this.dependencies.driver.automationElements(),
-      ]);
-      const profile = discoverReynoldsScreen({
-        windowTitle: connection.windowTitle,
-        clientWidth: connection.clientWidth,
-        clientHeight: connection.clientHeight,
-        dpi: connection.dpi,
-        layout,
-        automationElements,
-      });
+      let profile: ReynoldsScreenProfile | undefined;
+      let discoveryError: unknown;
+      for (let attempt = 0; attempt < 2 && !profile; attempt += 1) {
+        if (attempt > 0) await delay(500);
+        const image = await this.dependencies.driver.captureClient();
+        const [layout, automationElements] = await Promise.all([
+          this.dependencies.ocr.recognizeLayout(image),
+          this.dependencies.driver.automationElements(),
+        ]);
+        try {
+          profile = discoverReynoldsScreen({
+            windowTitle: connection.windowTitle,
+            clientWidth: connection.clientWidth,
+            clientHeight: connection.clientHeight,
+            dpi: connection.dpi,
+            layout,
+            automationElements,
+          });
+        } catch (error) {
+          discoveryError = error;
+        }
+      }
+      if (!profile) throw discoveryError ?? new Error("The Reynolds screen could not be located automatically.");
       const settings = this.settingsValue ?? await this.dependencies.settings.load();
       this.settingsValue = await this.dependencies.settings.save({ ...settings, screenProfile: profile });
       this.snapshotValue.connection = {
@@ -413,13 +463,13 @@ export class ReynoldsJobEngine {
     const [indicator, pageTitle, resultsGrid] = await Promise.all([
       this.dependencies.ocr.recognizeText(await this.dependencies.driver.capture(profile, profile.connectionRegion)),
       this.dependencies.ocr.recognizeText(await this.dependencies.driver.capture(profile, profile.pageTitleRegion)),
-      this.dependencies.ocr.recognizeText(await this.dependencies.driver.capture(profile, profile.resultsRegion)),
+      this.dependencies.ocr.recognizeText(await this.dependencies.driver.capture(profile, reynoldsResultsHeaderBand(profile))),
     ]);
-    const connectionText = normalizedAnchor(indicator.text), titleText = normalizedAnchor(pageTitle.text), resultsText = normalizedAnchor(resultsGrid.text);
+    const connectionText = normalizedAnchor(`${connection.windowTitle ?? ""} ${indicator.text}`), titleText = normalizedAnchor(pageTitle.text), resultsState = classifyReynoldsResultsText(resultsGrid.text);
     const connectionReady = connectionText.includes("svc") && connectionText.includes("no appointment read") && connectionText.includes("era") && connectionText.includes("ignite") && /(?:01 01|0101)/.test(connectionText);
     if (!connectionReady) throw new AttentionError("The expected (SVC - No Appointment Read) - ERA - IGNITE - 01/01 indicator was not visually confirmed.");
     if (!titleText.includes("search customers and vehicles")) throw new AttentionError("Search Customers and Vehicles was not visually confirmed. No Reynolds input was sent.");
-    if (!resultsText.includes("phone")) throw new AttentionError("The automatically located customer-results grid did not visually confirm its Phone column. No Reynolds input was sent.");
+    if (resultsState !== "result-grid" && resultsState !== "no-record") throw new AttentionError("The automatically located customer-results grid was not visually confirmed. No Reynolds input was sent.");
   }
 
   private completeNonSearch(record: ReynoldsJobRecord, status: ReynoldsRowStatus, reason: string): void {

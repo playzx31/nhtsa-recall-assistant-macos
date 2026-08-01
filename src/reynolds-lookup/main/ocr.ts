@@ -33,8 +33,9 @@ export class LocalReynoldsOcr {
     const worker = await this.getWorker();
     const scale = 2;
     await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO, preserve_interword_spaces: "1", tessedit_char_whitelist: "" });
-    const { data } = await worker.recognize(this.upscale(image, scale), {}, { text: true, blocks: true });
-    const words = (data.blocks ?? []).flatMap((block) => block.paragraphs)
+    const prepared = this.upscale(image, scale);
+    const first = (await worker.recognize(prepared, {}, { text: true, blocks: true })).data;
+    const layoutWords = (data: typeof first): ReynoldsLayoutRecognition["words"] => (data.blocks ?? []).flatMap((block) => block.paragraphs)
       .flatMap((paragraph) => paragraph.lines)
       .flatMap((line) => line.words)
       .filter((word) => word.text.trim())
@@ -48,7 +49,30 @@ export class LocalReynoldsOcr {
           height: Math.max(1, Math.ceil((word.bbox.y1 - word.bbox.y0) / scale)),
         },
       }));
-    return { text: data.text.replace(/\s+/g, " ").trim(), confidence: data.confidence, words };
+    const firstWords = layoutWords(first);
+    const normalized = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const hasType = firstWords.some((word) => normalized(word.text) === "type");
+    const hasPhone = firstWords.some((word) => normalized(word.text) === "phone" && !word.text.includes("#"));
+    const hasCityState = firstWords.some((word) => normalized(word.text) === "city state");
+    if (hasType && (hasPhone || hasCityState)) {
+      return { text: first.text.replace(/\s+/g, " ").trim(), confidence: first.confidence, words: firstWords };
+    }
+
+    // Sparse-text segmentation recovers small grid headers that AUTO can omit on
+    // a docked or scaled Reynolds window. Merge only non-duplicate local words.
+    await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT, preserve_interword_spaces: "1", tessedit_char_whitelist: "" });
+    const second = (await worker.recognize(prepared, {}, { text: true, blocks: true })).data;
+    const words = [...firstWords];
+    for (const candidate of layoutWords(second)) {
+      const duplicate = words.some((existing) => normalized(existing.text) === normalized(candidate.text)
+        && Math.abs(existing.rect.x - candidate.rect.x) <= 8 && Math.abs(existing.rect.y - candidate.rect.y) <= 8);
+      if (!duplicate) words.push(candidate);
+    }
+    return {
+      text: `${first.text} ${second.text}`.replace(/\s+/g, " ").trim(),
+      confidence: Math.max(first.confidence, second.confidence),
+      words,
+    };
   }
 
   async recognizeVin(image: Buffer): Promise<TextRecognition> {

@@ -6,10 +6,10 @@ It never logs in for you, opens a customer, clicks a result row, copies customer
 
 ## Install and open
 
-1. Double-click `NHTSA-Recall-Assistant-Setup-1.3.2-x64.exe`.
+1. Double-click `NHTSA-Recall-Assistant-Setup-1.3.3-x64.exe`.
 2. If Windows SmartScreen appears for the unsigned local build, choose **More info**, verify the filename, and choose **Run anyway** only if the file came from the trusted project handoff.
 3. Finish the installer. Use the Desktop or Start Menu shortcut.
-4. Confirm the version badge shows `v1.3.2` and choose **Reynolds Phone Lookup**.
+4. Confirm the version badge shows `v1.3.3` and choose **Reynolds Phone Lookup**.
 
 No terminal, Node, Python, OCR installation, or development tools are required.
 

@@ -119,50 +119,100 @@ function visualVinRegion(label: ReynoldsLayoutWord, words: ReynoldsLayoutWord[],
   return { region, clickX: Math.min(right(region) - 8, region.x + Math.max(18, Math.min(32, region.width * 0.12))) };
 }
 
+function inferredPhoneHeader(typeHeader: ReynoldsLayoutWord, words: ReynoldsLayoutWord[]): ReynoldsLayoutWord | undefined {
+  const headerLine = words.filter((word) => Math.abs(centerY(word.rect) - centerY(typeHeader.rect)) < 22);
+  const cityStateWords = phrase(headerLine, ["city", "state"]);
+  if (!cityStateWords.length) return undefined;
+  const cityStateRight = Math.max(...cityStateWords.map((word) => right(word.rect)));
+  const gap = typeHeader.rect.x - cityStateRight;
+  const hasAddress = headerLine.some((word) => normalize(word.text) === "address" && word.rect.x < cityStateRight);
+  const hasRightBoundary = headerLine.some((word) => word.rect.x > typeHeader.rect.x && /^(?:zip|email)$/.test(normalize(word.text)));
+  if (!hasAddress || !hasRightBoundary || gap < 48 || gap > 320) return undefined;
+  const x = Math.round(cityStateRight + Math.max(7, gap * 0.18));
+  return {
+    text: "Phone",
+    confidence: Math.max(35, Math.min(typeHeader.confidence, ...cityStateWords.map((word) => word.confidence)) * 0.85),
+    rect: { x, y: typeHeader.rect.y, width: Math.max(24, typeHeader.rect.x - x - 8), height: typeHeader.rect.height },
+  };
+}
+
 export function discoverReynoldsScreen(input: DiscoveryInput): ReynoldsScreenProfile {
   const { clientWidth: width, clientHeight: height, layout } = input;
   if (width < 640 || height < 400) throw new Error("The Reynolds window is too small for safe automatic screen detection. Maximize Reynolds and reconnect.");
   const fullText = normalize(layout.text);
   if (!fullText.includes("search customers and vehicles")) throw new Error("Search Customers and Vehicles was not found. Open that Reynolds page and reconnect.");
-  if (!fullText.includes("svc no appointment read") || !fullText.includes("era ignite") || !/(?:01 01|0101)/.test(fullText)) {
+  const windowIdentity = normalize(input.windowTitle);
+  const connectionIdentity = `${windowIdentity} ${fullText}`;
+  if (!connectionIdentity.includes("svc no appointment read") || !connectionIdentity.includes("era ignite") || !/(?:01 01|0101)/.test(connectionIdentity)) {
     throw new Error("The expected Reynolds ERA-IGNITE connection indicator was not recognized. Keep the Reynolds window visible and reconnect.");
   }
 
-  const usableWords = layout.words.filter((word) => word.confidence >= 35 && within(word.rect, width, height));
+  const visibleWords = layout.words.filter((word) => word.confidence >= 10 && within(word.rect, width, height));
+  const usableWords = visibleWords.filter((word) => word.confidence >= 35);
   const titleWords = phrase(usableWords, ["search", "customers", "and", "vehicles"]);
   if (!titleWords.length) throw new Error("The Reynolds page title was readable, but its position could not be located automatically.");
 
-  const vinCandidates = usableWords.filter((word) => normalize(word.text) === "vin");
+  const titleBottom = Math.max(...titleWords.map((titleWord) => titleWord.rect.y + titleWord.rect.height));
+  const resultsLabel = visibleWords
+    .filter((word) => normalize(word.text) === "results" && word.rect.y > titleBottom)
+    .sort((left, rightWord) => left.rect.y - rightWord.rect.y)[0];
+  const searchAreaBottom = resultsLabel?.rect.y ?? Math.min(height * 0.48, titleBottom + 340);
+  const vinCandidates = usableWords.filter((word) => normalize(word.text) === "vin" && word.rect.y > titleBottom && word.rect.y < searchAreaBottom);
   const emailWords = usableWords.filter((word) => normalize(word.text).startsWith("email"));
-  const vinLabel = vinCandidates
+  let vinLabel = vinCandidates
     .map((word) => {
       const emailBelow = emailWords.some((email) => email.rect.y > word.rect.y && email.rect.y - word.rect.y < 150 && Math.abs(email.rect.x - word.rect.x) < 160);
       const belowTitle = word.rect.y > Math.max(...titleWords.map((titleWord) => titleWord.rect.y));
       return { word, score: (emailBelow ? 500 : 0) + (belowTitle ? 100 : 0) + word.confidence - word.rect.y / height * 20 };
     })
     .sort((left, rightCandidate) => rightCandidate.score - left.score)[0]?.word;
+  if (!vinLabel) {
+    const searchEmail = emailWords
+      .filter((word) => word.rect.y > titleBottom && word.rect.y < searchAreaBottom)
+      .sort((left, rightWord) => rightWord.rect.x - left.rect.x)[0];
+    if (searchEmail) {
+      const estimatedY = Math.max(titleBottom + 6, Math.round(searchEmail.rect.y - Math.max(28, searchEmail.rect.height * 4)));
+      vinLabel = {
+        text: "VIN",
+        confidence: Math.max(35, searchEmail.confidence * 0.85),
+        rect: { x: searchEmail.rect.x, y: estimatedY, width: Math.max(24, searchEmail.rect.width), height: searchEmail.rect.height },
+      };
+    }
+  }
   if (!vinLabel) throw new Error("The VIN label could not be located automatically. Keep the full Search Criteria area visible and reconnect.");
 
-  const typeWords = usableWords.filter((word) => normalize(word.text) === "type");
-  const phoneHeader = usableWords
+  const typeWords = visibleWords.filter((word) => normalize(word.text) === "type" && word.rect.y > vinLabel.rect.y + 25);
+  let phoneHeader = visibleWords
     .filter((word) => normalize(word.text) === "phone" && !word.text.includes("#") && word.rect.y > vinLabel.rect.y + 25)
     .map((word) => {
       const adjacentType = typeWords.some((typeWord) => typeWord.rect.x > word.rect.x && typeWord.rect.x - right(word.rect) < 260 && Math.abs(centerY(typeWord.rect) - centerY(word.rect)) < 22);
       return { word, score: (adjacentType ? 700 : 0) + word.confidence - word.rect.y / height * 10 };
     })
     .sort((left, rightCandidate) => rightCandidate.score - left.score)[0]?.word;
-  if (!phoneHeader) throw new Error("The customer-results Phone column could not be located automatically. Keep the results grid visible and reconnect.");
-
-  const typeHeader = typeWords
-    .filter((word) => word.rect.x > phoneHeader.rect.x && Math.abs(centerY(word.rect) - centerY(phoneHeader.rect)) < 22)
-    .sort((left, rightWord) => left.rect.x - rightWord.rect.x)[0];
+  let typeHeader = phoneHeader ? typeWords
+    .filter((word) => word.rect.x > phoneHeader!.rect.x && Math.abs(centerY(word.rect) - centerY(phoneHeader!.rect)) < 22)
+    .sort((left, rightWord) => left.rect.x - rightWord.rect.x)[0] : undefined;
+  if (!phoneHeader) {
+    const inferred = typeWords
+      .map((candidate) => ({ typeHeader: candidate, phoneHeader: inferredPhoneHeader(candidate, visibleWords) }))
+      .filter((candidate): candidate is { typeHeader: ReynoldsLayoutWord; phoneHeader: ReynoldsLayoutWord } => Boolean(candidate.phoneHeader))
+      .sort((left, rightCandidate) => rightCandidate.phoneHeader.confidence - left.phoneHeader.confidence)[0];
+    phoneHeader = inferred?.phoneHeader;
+    typeHeader = inferred?.typeHeader;
+  }
+  if (!phoneHeader) {
+    const recognizedHeaders = ["address", "city state", "phone", "type", "zip", "email"]
+      .filter((expected) => visibleWords.some((word) => normalize(word.text) === expected));
+    throw new Error(`The customer-results Phone column could not be located automatically. Keep the results grid visible and reconnect. Recognized grid anchors: ${recognizedHeaders.join(", ") || "none"}.`);
+  }
   if (!typeHeader) throw new Error("The Type column beside Phone could not be located, so the phone-only reading area was not safe to define.");
 
   const connectionStart = usableWords.find((word) => normalize(word.text) === "svc");
-  if (!connectionStart) throw new Error("The Reynolds connection indicator position could not be located automatically.");
   const connectionWords = phrase(usableWords, ["svc", "no", "appointment", "read", "era", "ignite", "01", "01"]);
-  const connectionLine = connectionWords.length ? connectionWords : usableWords.filter((word) => Math.abs(centerY(word.rect) - centerY(connectionStart.rect)) < 22);
-  const connectionRegion = union(connectionLine, width, height, 8);
+  const connectionLine = connectionStart ? (connectionWords.length ? connectionWords : usableWords.filter((word) => Math.abs(centerY(word.rect) - centerY(connectionStart.rect)) < 22)) : [];
+  // ERA-IGNITE mirrors the connection identity in its native Windows title. On
+  // compact layouts the tiny in-client banner can disappear from OCR entirely.
+  const connectionRegion = connectionLine.length ? union(connectionLine, width, height, 8) : { x: 0, y: 0, width: Math.min(width, 500), height: Math.min(height, 40) };
   const pageTitleRegion = union(titleWords, width, height, 8);
 
   const accessibleEdit = nearestVinEdit(vinLabel, input.automationElements, width, height);
