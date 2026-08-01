@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle, BellRing, Check, ChevronDown, CircleGauge, Clock3, ExternalLink, FileCheck2,
   FileSpreadsheet, FolderOpen, Info, MonitorUp, Pause, Play, RefreshCw, RotateCcw, SearchCheck,
-  ShieldCheck, Square, TimerReset, TriangleAlert, Upload, Wifi,
+  ShieldCheck, Square, TimerReset, TriangleAlert, Upload, Wifi, Phone,
 } from "lucide-react";
 import type { AppSettings, JobSnapshot, SheetInspection, WorkbookInspection } from "../shared/contracts";
 import { InventoryScraperView } from "../inventory-scraper/renderer/InventoryScraperView";
+import { ReynoldsPhoneLookupView } from "../reynolds-lookup/renderer/ReynoldsPhoneLookupView";
 
 const EMPTY_SNAPSHOT: JobSnapshot = {
   status: "idle",
@@ -32,7 +33,7 @@ function Metric({ label, value, tone = "neutral" }: { label: string; value: numb
 }
 
 export function App() {
-  const [activeArea, setActiveArea] = useState<"recall" | "inventory">("recall");
+  const [activeArea, setActiveArea] = useState<"recall" | "inventory" | "reynolds">("recall");
   const [settings, setSettings] = useState<AppSettings>({ outputDirectory: "", sheetName: "", recallSource: "nhtsa", testLimit: 1, pacing: { mode: "safe", delaySeconds: 15 } });
   const [snapshot, setSnapshot] = useState<JobSnapshot>(EMPTY_SNAPSHOT);
   const [inspection, setInspection] = useState<WorkbookInspection | null>(null);
@@ -124,18 +125,19 @@ export function App() {
       <header className="app-header">
         <div className="brand">
           <div className="brand-mark"><SearchCheck size={22} /></div>
-          <div><strong>NHTSA Recall Assistant {version && <span className="version-badge">v{version}</span>}</strong><span>{activeArea === "recall" ? "Verified VIN workflow" : "Dealer inventory collection"}</span></div>
+          <div><strong>NHTSA Recall Assistant {version && <span className="version-badge">v{version}</span>}</strong><span>{activeArea === "recall" ? "Verified VIN workflow" : activeArea === "inventory" ? "Dealer inventory collection" : "Authorized Reynolds phone workflow"}</span></div>
         </div>
         {activeArea === "recall" ? <div className="header-state">
           <span className={`status-light ${running ? "active" : snapshot.status === "completed" ? "complete" : ""}`} />
           <div><small>Job status</small><strong>{snapshot.status === "needs-attention" ? "Needs attention" : snapshot.status.replace("-", " ")}</strong></div>
-        </div> : <div className="header-state"><span className="status-light active" /><div><small>Active area</small><strong>Inventory Scraper</strong></div></div>}
-        <div className="trust-note"><ShieldCheck size={17} /><span>{activeArea === "recall" ? "Original workbook protected" : "Recall engine isolated"}</span></div>
+        </div> : <div className="header-state"><span className="status-light active" /><div><small>Active area</small><strong>{activeArea === "inventory" ? "Inventory Scraper" : "Reynolds Phone Lookup"}</strong></div></div>}
+        <div className="trust-note"><ShieldCheck size={17} /><span>{activeArea === "recall" ? "Original workbook protected" : activeArea === "inventory" ? "Recall engine isolated" : "Local screen recognition only"}</span></div>
       </header>
 
       <nav className="app-mode-tabs" aria-label="Application areas">
         <button className={activeArea === "recall" ? "active" : ""} onClick={() => setActiveArea("recall")}><SearchCheck size={15} /> Recall Tester</button>
         <button data-app-area="inventory" className={activeArea === "inventory" ? "active" : ""} onClick={() => setActiveArea("inventory")}><Upload size={15} /> Inventory Scraper</button>
+        <button data-app-area="reynolds" className={activeArea === "reynolds" ? "active" : ""} onClick={() => setActiveArea("reynolds")}><Phone size={15} /> Reynolds Phone Lookup</button>
       </nav>
 
       <div className={activeArea === "recall" ? "app-area-active" : "app-area-hidden"} aria-hidden={activeArea !== "recall"}>
@@ -256,6 +258,7 @@ export function App() {
       <footer><ShieldCheck size={15} /><span>Official consumer lookup · one VIN at a time · site controls respected · CAPTCHA is never bypassed</span><span>{settings.recallSource === "ford" ? "Ford" : "NHTSA"} site availability can interrupt large runs.</span></footer>
       </div>
       <div className={activeArea === "inventory" ? "app-area-active" : "app-area-hidden"} aria-hidden={activeArea !== "inventory"}><InventoryScraperView /></div>
+      <div className={activeArea === "reynolds" ? "app-area-active" : "app-area-hidden"} aria-hidden={activeArea !== "reynolds"}><ReynoldsPhoneLookupView /></div>
     </div>
   );
 }

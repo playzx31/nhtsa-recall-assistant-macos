@@ -1,15 +1,16 @@
 # NHTSA Recall Assistant
 
-Desktop workflow for sequential, visible NHTSA or Ford VIN campaign checks, plus an isolated public dealership Inventory Scraper that exports Recall Tester-ready XLSX workbooks.
+Desktop workflow with three isolated areas: sequential visible NHTSA/Ford VIN campaign checks, a public dealership Inventory Scraper, and an authorized local-screen Reynolds Phone Lookup.
 
 ## Quick launch on Windows
 
-Download **NHTSA-Recall-Assistant-Setup-v1.2.1.exe** from the [Windows Quick Launch release](https://github.com/playzx31/vin-recall-look-up-/releases/tag/v1.2.1-windows-quick-launch), double-click it, and finish the installer. No command prompt or developer tools are required. The portable `.exe` is provided only as a no-install alternative.
+The current local v1.3.0 handoff provides a versioned installer and portable executable. Double-click the installer and finish setup; no command prompt or developer tools are required. The published [v1.2.1 Windows Quick Launch release](https://github.com/playzx31/vin-recall-look-up-/releases/tag/v1.2.1-windows-quick-launch) remains the rollback installer until a v1.3.0 release is explicitly requested.
 
 ## Application areas
 
 - **Recall Tester** is the existing VIN campaign workflow. Its row binding, workbook writing, recall classification, journal, and browser behavior remain separate from the scraper.
 - **Inventory Scraper** accepts one or more public dealership website addresses, makes a bounded sequential inventory-discovery attempt, retains only validated Ford VIN records, supports review/removal, and exports a workbook that the Recall Tester can open without manual column editing.
+- **Reynolds Phone Lookup** is a Windows-only calibrated workflow for an authorized open ERA-IGNITE **Search Customers and Vehicles** screen. It enters one locked workbook VIN, sends F5 once, clicks no result, passively recognizes only the Phone column locally, reverifies the Excel VIN, and atomically writes the phone as text.
 
 The scraper is deliberately conservative. A blocked, timed-out, incomplete, or unfamiliar site is reported as such; it is never described as a successful zero-inventory scrape. It does not sign in, bypass CAPTCHA, evade access controls, or use private endpoints.
 
@@ -21,6 +22,7 @@ The scraper is deliberately conservative. A blocked, timed-out, incomplete, or u
 - Workbook replacements, settings, and progress journals use recoverable atomic writes.
 - CAPTCHA, rate controls, VIN mismatches, stale results, timeouts, and layout changes pause or retry safely.
 - Electron uses context isolation, no renderer Node integration, a narrow preload bridge, and schema-validated IPC. The renderer starts sandboxed; on Windows installations where Chromium reports the known child-process launch failure, the app automatically relaunches once in a local-UI compatibility mode. Remote recall websites are never loaded into that renderer.
+- Reynolds uses a separate namespaced preload/IPC API, journal, workbook service, settings, renderer state, and guarded Windows helper. Phone OCR and screen pixels never leave the computer.
 - Dedicated Google Chrome launches force the Chromium sandbox on, omit `--no-sandbox`, and verify the browser's actual command line before opening a recall site. An unsafe launch is closed and refused; the app does not fall back to Edge.
 
 ## Recall sources
@@ -51,7 +53,7 @@ Create the packaged app with `npm.cmd run package`. The NSIS installer and one-f
 
 On macOS, use `npm run package:mac:arm64` and `npm run dist:mac:arm64` on an Apple Silicon build host, or the matching `:x64` scripts on an Intel build host. A macOS build is not considered verified until it has been built and smoke-tested on macOS. Apple signing and notarization credentials are intentionally not stored in this repository.
 
-Detailed instructions are in [the Inventory Scraper user guide](docs/inventory-scraper-user-guide.md), [developer guide](docs/inventory-scraper-developer-guide.md), and [baseline recovery guide](docs/baseline-and-recovery.md).
+Detailed instructions are in the [Inventory Scraper user guide](docs/inventory-scraper-user-guide.md), [Inventory developer guide](docs/inventory-scraper-developer-guide.md), [Reynolds user guide](docs/reynolds-phone-lookup-user-guide.md), [Reynolds developer guide](docs/reynolds-phone-lookup-developer-guide.md), and [baseline recovery guide](docs/baseline-and-recovery.md).
 
 ## Site-usage limitation
 

@@ -9,14 +9,21 @@ import { FuseV1Options, FuseVersion } from "@electron/fuses";
 
 const config: ForgeConfig = {
   packagerConfig: {
-    asar: { unpack: "**/node_modules/playwright-core/**" },
+    asar: { unpack: "**/node_modules/**" },
     icon: path.resolve("assets/app-icon"),
     download: { cacheRoot: ".electron-cache" },
     electronZipDir: process.env.ELECTRON_ZIP_DIR || undefined,
     ignore: (filePath) => {
       if (!filePath) return false;
       const normalized = filePath.replace(/\\/g, "/");
-      return !(normalized.startsWith("/.vite") || normalized === "/node_modules" || normalized.startsWith("/node_modules/playwright-core"));
+      if (normalized.startsWith("/.vite")) return false;
+      if (normalized === "/node_modules") return false;
+      const runtimeModules = [
+        "playwright-core", "tesseract.js", "tesseract.js-core", "@tesseract.js-data", "bmp-js", "idb-keyval", "is-url",
+        "node-fetch", "opencollective-postinstall", "regenerator-runtime", "wasm-feature-detect", "zlibjs", "whatwg-url", "tr46", "webidl-conversions",
+      ];
+      if (normalized.startsWith("/node_modules/")) return !runtimeModules.some((name) => normalized === `/node_modules/${name}` || normalized.startsWith(`/node_modules/${name}/`));
+      return true;
     },
     executableName: "NHTSA Recall Assistant",
     name: "NHTSA Recall Assistant",

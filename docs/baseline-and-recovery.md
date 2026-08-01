@@ -23,3 +23,17 @@ git worktree add ..\nhtsa-recall-assistant-v116 baseline-v1.1.6-pre-inventory-sc
 ```
 
 Do not reset or overwrite the working branch to recover the baseline. The tag, historical release, source archive, or separate worktree can be used independently. The archive hash should be checked before relying on a transferred copy.
+
+## Pre-Reynolds v1.2.1 baseline
+
+The exact working application was protected again before Reynolds Phone Lookup implementation.
+
+- Baseline version: `1.2.1`
+- Baseline commit: `fff42c9741dcfe8ea99105c9d6031788020f12c2`
+- Local annotated tag: `baseline-v1.2.1-pre-reynolds-phone-lookup`
+- Baseline tests: 82/82 passed across 12 files
+- Baseline type check: passed
+- Rollback installer: `outputs/NHTSA Recall Assistant Quick Launch Setup v1.2.1.exe`
+- Published rollback release: `https://github.com/playzx31/vin-recall-look-up-/releases/tag/v1.2.1-windows-quick-launch`
+
+The v1.2.1 tag and release remain unchanged. Use the installer for immediate rollback, or create a separate worktree from the tag to inspect source without overwriting Reynolds work.

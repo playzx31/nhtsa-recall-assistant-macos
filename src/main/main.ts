@@ -10,6 +10,7 @@ import { JournalStore } from "./services/journal";
 import { DEFAULT_SETTINGS, SettingsStore } from "./services/settings";
 import { WorkbookService } from "./services/workbook";
 import { registerInventoryScraperModule } from "../inventory-scraper/main/register";
+import { registerReynoldsLookupModule } from "../reynolds-lookup/main/register";
 
 if (squirrelStartup) app.quit();
 
@@ -188,6 +189,17 @@ if (singleInstance) app.whenReady().then(async () => {
   await smokeDiagnostic("ipc-registered");
   const inventoryScraper = await registerInventoryScraperModule({ userDataPath: userData, getWindow: () => mainWindow });
   sourcesToDisconnect.push({ disconnect: () => inventoryScraper.shutdown() });
+  const reynoldsLookup = await registerReynoldsLookupModule({
+    userDataPath: userData,
+    getWindow: () => mainWindow,
+    alert: (message) => {
+      shell.beep();
+      if (Notification.isSupported()) new Notification({ title: "Reynolds Phone Lookup needs attention", body: message }).show();
+    },
+  });
+  sourcesToDisconnect.push({ disconnect: () => reynoldsLookup.shutdown() });
+  const reynoldsOcrSmokeOutput = argValue("--reynolds-ocr-smoke-output");
+  if (reynoldsOcrSmokeOutput) await reynoldsLookup.runSyntheticOcrSmoke(reynoldsOcrSmokeOutput);
   mainWindow = createWindow();
   await smokeDiagnostic("window-created");
   if (process.platform === "win32" && !windowsRendererCompatibilityMode) {
@@ -210,6 +222,9 @@ if (singleInstance) app.whenReady().then(async () => {
       }
       if (argValue("--launch-smoke-area") === "inventory") {
         await mainWindow!.webContents.executeJavaScript("document.querySelector('[data-app-area=inventory]')?.click()");
+      }
+      if (argValue("--launch-smoke-area") === "reynolds") {
+        await mainWindow!.webContents.executeJavaScript("document.querySelector('[data-app-area=reynolds]')?.click()");
       }
       await new Promise((resolve) => setTimeout(resolve, 1200));
       const image = await mainWindow!.webContents.capturePage();

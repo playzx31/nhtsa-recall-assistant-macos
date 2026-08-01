@@ -1,0 +1,9 @@
+{
+  "syntheticOnly": true,
+  "single": "(H) (586) 555-0123",
+  "mobile": "(M) 248-555-0144",
+  "multiple": ["(H) (586) 555-0123", "(M) (248) 555-0144"],
+  "noRecord": "No records were found that match the search criteria.",
+  "pageTitle": "Search Customers and Vehicles",
+  "connection": "(SVC - No Appointment Read) - ERA - IGNITE - 01/01"
+}

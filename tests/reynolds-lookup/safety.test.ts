@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import { analyzePhonePasses, maskPhone, normalizePhoneCandidate, phoneCandidates } from "../../src/reynolds-lookup/shared/phone";
+import { canTransition, ReynoldsActionBudget, ReynoldsStateMachine } from "../../src/reynolds-lookup/shared/state-machine";
+import { visualFingerprint } from "../../src/reynolds-lookup/shared/fingerprint";
+import { calibrationProfileSchema, reynoldsSettingsSchema, startReynoldsJobSchema } from "../../src/reynolds-lookup/shared/schemas";
+
+describe("Reynolds safety rules", () => {
+  it("enforces valid state transitions and blocks direct writes", () => {
+    const machine = new ReynoldsStateMachine("READY");
+    expect(machine.transition("PREFLIGHT")).toBe("PREFLIGHT");
+    expect(() => machine.transition("WRITE_PHONE")).toThrow(/Unsafe Reynolds state transition/);
+    expect(canTransition("VERIFY_WORKBOOK_ROW", "WRITE_PHONE")).toBe(true);
+  });
+
+  it("never retries after a confirmed no-record or found-without-phone result", () => {
+    expect(canTransition("NO_RECORD", "RETRY_SEARCH")).toBe(false);
+    expect(canTransition("FOUND_NO_PHONE", "RETRY_SEARCH")).toBe(false);
+  });
+
+  it("permits exactly one normal Search and at most one exceptional retry", () => {
+    const budget = new ReynoldsActionBudget();
+    expect(budget.recordSearch()).toBe(1);
+    expect(() => budget.recordSearch()).toThrow(/exactly one Search|exhausted/);
+    expect(budget.recordSearch(true)).toBe(2);
+    expect(() => budget.recordSearch(true)).toThrow(/exhausted/);
+  });
+
+  it("blocks every click target except the calibrated VIN field and Search control", () => {
+    const budget = new ReynoldsActionBudget();
+    expect(() => budget.assertClickTarget("vin")).not.toThrow();
+    expect(() => budget.assertClickTarget("search")).not.toThrow();
+    for (const target of ["results", "phone", "other"] as const) expect(() => budget.assertClickTarget(target)).toThrow(/Blocked forbidden Reynolds click/);
+  });
+
+  it("detects stale and changed screen fingerprints deterministically", () => {
+    const oldResult = visualFingerprint(Buffer.from("old result"));
+    expect(visualFingerprint(Buffer.from("old result"))).toBe(oldResult);
+    expect(visualFingerprint(Buffer.from("new result"))).not.toBe(oldResult);
+  });
+});
+
+describe("local phone parsing", () => {
+  it("removes phone-type markers and formatting without guessing", () => {
+    expect(normalizePhoneCandidate("(H) (586) 555-0123")).toBe("5865550123");
+    expect(normalizePhoneCandidate("(M) 586.555.0144")).toBe("5865550144");
+    expect(normalizePhoneCandidate("(C) +1 586 555 0199")).toBe("5865550199");
+    expect(normalizePhoneCandidate("(H) (586) 55S-0123")).toBeNull();
+    expect(maskPhone("5865550123")).toBe("(***) ***-0123");
+  });
+
+  it("preserves first-seen visual row order for multiple results", () => {
+    expect(phoneCandidates("(H) (586) 555-0123\n(M) (248) 555-0144")).toEqual(["5865550123", "2485550144"]);
+    const result = analyzePhonePasses([
+      { text: "(H) (586) 555-0123\n(M) (248) 555-0144", confidence: 95 },
+      { text: "(H) (586) 555-0123\n(M) (248) 555-0144", confidence: 93 },
+    ], 80);
+    expect(result).toMatchObject({ status: "MULTIPLE_RESULTS", phone: "5865550123", visualRowIndex: 1 });
+  });
+
+  it("rejects low-confidence and disagreeing recognition passes", () => {
+    expect(analyzePhonePasses([{ text: "(586) 555-0123", confidence: 60 }, { text: "(586) 555-0123", confidence: 62 }], 80).status).toBe("PHONE_UNREADABLE");
+    expect(analyzePhonePasses([{ text: "(586) 555-0123", confidence: 95 }, { text: "(586) 555-0128", confidence: 95 }], 80).status).toBe("PHONE_AMBIGUOUS");
+  });
+
+  it("returns FOUND_NO_PHONE only when both stable phone crops are blank", () => {
+    expect(analyzePhonePasses([{ text: "", confidence: 100 }, { text: "   ", confidence: 100 }], 80).status).toBe("FOUND_NO_PHONE");
+  });
+});
+
+describe("strict IPC input schemas", () => {
+  const profile = { id: "profile-1", createdAt: new Date().toISOString(), windowTitle: "ERA - IGNITE", clientWidth: 1400, clientHeight: 900, dpi: 120, connectionRegion: { x: 10, y: 10, width: 200, height: 40 }, pageTitleRegion: { x: 10, y: 60, width: 300, height: 40 }, vinInputRegion: { x: 500, y: 200, width: 200, height: 30 }, resultsRegion: { x: 20, y: 300, width: 1200, height: 400 }, phoneHeaderRegion: { x: 700, y: 310, width: 120, height: 30 }, phoneDataRegion: { x: 700, y: 345, width: 120, height: 220 } };
+  it("accepts bounded settings and rejects unknown renderer fields", () => {
+    const settings = { outputDirectory: "C:\\Output", sheetName: "Sheet1", overwriteExisting: false, pollIntervalMs: 650, resultTimeoutMs: 30_000, stableConfirmations: 3, maximumVinEntryRetries: 2, minimumOcrConfidence: 80, multipleResultsPolicy: "first-confident", calibration: profile };
+    expect(reynoldsSettingsSchema.parse(settings).calibration?.id).toBe("profile-1");
+    expect(() => reynoldsSettingsSchema.parse({ ...settings, arbitraryCommand: "click results" })).toThrow();
+  });
+  it("rejects unsupported workbook formats and unknown start fields", () => {
+    expect(() => startReynoldsJobSchema.parse({ workbookPath: "input.xls", sheetName: "Sheet1", outputDirectory: "C:\\Output", mode: "one", overwriteExisting: false })).toThrow(/xlsx/);
+    expect(() => startReynoldsJobSchema.parse({ workbookPath: "input.xlsx", sheetName: "Sheet1", outputDirectory: "C:\\Output", mode: "one", overwriteExisting: false, clickRow: true })).toThrow();
+  });
+  it("requires every calibrated rectangle to remain finite and positive", () => {
+    expect(calibrationProfileSchema.parse(profile).vinInputRegion.width).toBe(200);
+    expect(() => calibrationProfileSchema.parse({ ...profile, phoneDataRegion: { x: 0, y: 0, width: 0, height: 20 } })).toThrow();
+  });
+});
