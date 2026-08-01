@@ -1,0 +1,69 @@
+name: Windows v1.2.0 prerelease
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "agent/inventory-scraper-v120"
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "assets/**"
+      - "scripts/create-inventory-sample.mjs"
+      - "package.json"
+      - "package-lock.json"
+      - "forge.config.ts"
+      - "vite.*.config.ts"
+      - ".github/workflows/windows-v120-prerelease.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-v120-prerelease
+  cancel-in-progress: true
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run package
+      - run: npm run dist:win
+      - run: npm run sample:inventory
+      - name: Prepare release files
+        shell: pwsh
+        run: |
+          $releaseDirectory = Join-Path $PWD "release-assets"
+          New-Item -ItemType Directory -Force -Path $releaseDirectory | Out-Null
+          Copy-Item -LiteralPath "builder-out\NHTSA-Recall-Assistant-Setup-1.2.0-x64.exe" -Destination (Join-Path $releaseDirectory "NHTSA-Recall-Assistant-Setup-v1.2.0.exe")
+          Copy-Item -LiteralPath "builder-out\NHTSA-Recall-Assistant-Portable-1.2.0-x64.exe" -Destination (Join-Path $releaseDirectory "NHTSA-Recall-Assistant-Portable-v1.2.0.exe")
+          $sample = Get-ChildItem -LiteralPath "artifacts\inventory-scraper-sample" -Filter "*.xlsx" -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $report = Get-ChildItem -LiteralPath "artifacts\inventory-scraper-sample" -Filter "*-scrape-report.json" -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          Copy-Item -LiteralPath $sample.FullName -Destination (Join-Path $releaseDirectory "Inventory-Scraper-Sanitized-Sample.xlsx")
+          Copy-Item -LiteralPath $report.FullName -Destination (Join-Path $releaseDirectory "Inventory-Scraper-Sanitized-Sample-Scrape-Report.json")
+          $checksums = Get-ChildItem -LiteralPath $releaseDirectory -File | Sort-Object Name | ForEach-Object {
+            $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName
+            "$($hash.Hash)  $($_.Name)"
+          }
+          $checksums | Set-Content -LiteralPath (Join-Path $releaseDirectory "SHA256SUMS-v1.2.0.txt") -Encoding utf8
+      - name: Publish GitHub prerelease
+        shell: pwsh
+        run: |
+          $tag = "v1.2.0-inventory-beta"
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title "NHTSA Recall Assistant v1.2.0 Inventory Scraper Beta" --notes "Adds the isolated Dealer Inventory Scraper while preserving the v1.1.6 Recall Tester baseline. Unsigned Windows builds may trigger SmartScreen. Use only on dealership sites you are authorized to access."
+          }
+          gh release upload $tag release-assets\* --repo $env:GITHUB_REPOSITORY --clobber
