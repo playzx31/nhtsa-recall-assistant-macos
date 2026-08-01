@@ -45,6 +45,14 @@ class AttentionError extends Error {
 function delay(milliseconds: number): Promise<void> { return new Promise((resolve) => setTimeout(resolve, milliseconds)); }
 function normalizedAnchor(value: string): string { return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
 
+export function classifyReynoldsResultsText(value: string): "no-record" | "loading" | "result-grid" | "unknown" {
+  const text = normalizedAnchor(value);
+  if (text.includes("no records were found that match the search criteria")) return "no-record";
+  if (text.includes("loading") || text.includes("searching")) return "loading";
+  if (text.includes("phone")) return "result-grid";
+  return "unknown";
+}
+
 export class ReynoldsJobEngine {
   private readonly machine = new ReynoldsStateMachine();
   private journal?: ReynoldsJournal;
@@ -312,11 +320,14 @@ export class ReynoldsJobEngine {
       lastFingerprint = fingerprint;
       if (!changed || stable < settings.stableConfirmations) continue;
       const recognized = await this.dependencies.ocr.recognizeText(image);
-      const text = normalizedAnchor(recognized.text);
-      if (text.includes("no records were found that match the search criteria")) return { kind: "no-record" };
-      if (text.includes("loading") || text.includes("searching")) continue;
-      const header = normalizedAnchor((await this.dependencies.ocr.recognizeText(await this.dependencies.driver.capture(profile, profile.phoneHeaderRegion))).text);
-      if (header === "phone" || header.includes("phone")) return { kind: "result" };
+      const resultState = classifyReynoldsResultsText(recognized.text);
+      if (resultState === "no-record") return { kind: "no-record" };
+      if (resultState === "loading") continue;
+      // The full customer-results crop gives Tesseract enough surrounding text to
+      // recognize the small Phone header reliably. A tiny header-only crop caused
+      // false failures on the real Reynolds workstation even after discovery had
+      // correctly found the Phone/Type column boundary.
+      if (resultState === "result-grid") return { kind: "result" };
     }
     if (!changed && this.journal!.lockedTransaction?.searchTriggerCount === 1) {
       const vin = await this.dependencies.ocr.recognizeVin(await this.dependencies.driver.capture(profile, profile.vinInputRegion));
@@ -336,11 +347,10 @@ export class ReynoldsJobEngine {
         const retryChanged = fingerprint !== baseline;
         stable = fingerprint === lastFingerprint ? stable + 1 : 1; lastFingerprint = fingerprint;
         if (!retryChanged || stable < settings.stableConfirmations) continue;
-        const recognized = normalizedAnchor((await this.dependencies.ocr.recognizeText(image)).text);
-        if (recognized.includes("no records were found that match the search criteria")) return { kind: "no-record" };
-        if (recognized.includes("loading") || recognized.includes("searching")) continue;
-        const header = normalizedAnchor((await this.dependencies.ocr.recognizeText(await this.dependencies.driver.capture(profile, profile.phoneHeaderRegion))).text);
-        if (header.includes("phone")) return { kind: "result" };
+        const resultState = classifyReynoldsResultsText((await this.dependencies.ocr.recognizeText(image)).text);
+        if (resultState === "no-record") return { kind: "no-record" };
+        if (resultState === "loading") continue;
+        if (resultState === "result-grid") return { kind: "result" };
       }
     }
     throw new AttentionError("Reynolds did not reach a stable recognized result. The VIN was not searched again beyond the one permitted exceptional retry.");
@@ -400,16 +410,16 @@ export class ReynoldsJobEngine {
     const profile = settings.screenProfile!;
     const connection = await this.dependencies.driver.testConnection(profile);
     if (!connection.connected) throw new AttentionError(connection.message);
-    const [indicator, pageTitle, phoneHeader] = await Promise.all([
+    const [indicator, pageTitle, resultsGrid] = await Promise.all([
       this.dependencies.ocr.recognizeText(await this.dependencies.driver.capture(profile, profile.connectionRegion)),
       this.dependencies.ocr.recognizeText(await this.dependencies.driver.capture(profile, profile.pageTitleRegion)),
-      this.dependencies.ocr.recognizeText(await this.dependencies.driver.capture(profile, profile.phoneHeaderRegion)),
+      this.dependencies.ocr.recognizeText(await this.dependencies.driver.capture(profile, profile.resultsRegion)),
     ]);
-    const connectionText = normalizedAnchor(indicator.text), titleText = normalizedAnchor(pageTitle.text), phoneText = normalizedAnchor(phoneHeader.text);
+    const connectionText = normalizedAnchor(indicator.text), titleText = normalizedAnchor(pageTitle.text), resultsText = normalizedAnchor(resultsGrid.text);
     const connectionReady = connectionText.includes("svc") && connectionText.includes("no appointment read") && connectionText.includes("era") && connectionText.includes("ignite") && /(?:01 01|0101)/.test(connectionText);
     if (!connectionReady) throw new AttentionError("The expected (SVC - No Appointment Read) - ERA - IGNITE - 01/01 indicator was not visually confirmed.");
     if (!titleText.includes("search customers and vehicles")) throw new AttentionError("Search Customers and Vehicles was not visually confirmed. No Reynolds input was sent.");
-    if (!phoneText.includes("phone")) throw new AttentionError("The automatically located Phone header was not visually confirmed. No Reynolds input was sent.");
+    if (!resultsText.includes("phone")) throw new AttentionError("The automatically located customer-results grid did not visually confirm its Phone column. No Reynolds input was sent.");
   }
 
   private completeNonSearch(record: ReynoldsJobRecord, status: ReynoldsRowStatus, reason: string): void {

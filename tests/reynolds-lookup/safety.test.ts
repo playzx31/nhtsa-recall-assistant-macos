@@ -3,6 +3,7 @@ import { analyzePhonePasses, maskPhone, normalizePhoneCandidate, phoneCandidates
 import { canTransition, ReynoldsActionBudget, ReynoldsStateMachine } from "../../src/reynolds-lookup/shared/state-machine";
 import { visualFingerprint } from "../../src/reynolds-lookup/shared/fingerprint";
 import { reynoldsSettingsSchema, screenProfileSchema, startReynoldsJobSchema } from "../../src/reynolds-lookup/shared/schemas";
+import { classifyReynoldsResultsText } from "../../src/reynolds-lookup/main/job-engine";
 
 describe("Reynolds safety rules", () => {
   it("enforces valid state transitions and blocks direct writes", () => {
@@ -36,6 +37,13 @@ describe("Reynolds safety rules", () => {
     const oldResult = visualFingerprint(Buffer.from("old result"));
     expect(visualFingerprint(Buffer.from("old result"))).toBe(oldResult);
     expect(visualFingerprint(Buffer.from("new result"))).not.toBe(oldResult);
+  });
+
+  it("validates Phone from the full results-grid text without requiring a tiny header-only OCR pass", () => {
+    expect(classifyReynoldsResultsText("Name ID Name Address City/State Phone Type Zip Code Email")).toBe("result-grid");
+    expect(classifyReynoldsResultsText("No records were found that match the search criteria.")).toBe("no-record");
+    expect(classifyReynoldsResultsText("Loading customer results")).toBe("loading");
+    expect(classifyReynoldsResultsText("Search Criteria VIN License Stock")).toBe("unknown");
   });
 });
 

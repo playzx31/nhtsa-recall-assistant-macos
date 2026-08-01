@@ -4,7 +4,7 @@ Desktop workflow with three isolated areas: sequential visible NHTSA/Ford VIN ca
 
 ## Quick launch on Windows
 
-The current local v1.3.1 handoff provides a versioned installer and portable executable. Double-click the installer and finish setup; no command prompt or developer tools are required. The published [v1.2.1 Windows Quick Launch release](https://github.com/playzx31/vin-recall-look-up-/releases/tag/v1.2.1-windows-quick-launch) remains the published rollback installer until a newer release is explicitly requested. The exact pre-change v1.3.0 source is protected by the local `baseline-v1.3.0-manual-calibration` tag.
+The current local v1.3.2 handoff provides a versioned installer and portable executable. Double-click the installer and finish setup; no command prompt or developer tools are required. The published [v1.2.1 Windows Quick Launch release](https://github.com/playzx31/vin-recall-look-up-/releases/tag/v1.2.1-windows-quick-launch) remains the published rollback installer until a newer release is explicitly requested. The exact pre-change v1.3.0 source is protected by the local `baseline-v1.3.0-manual-calibration` tag, and v1.3.1 automatic discovery is protected by `local-v1.3.1-automatic-reynolds`.
 
 ## Application areas
 
