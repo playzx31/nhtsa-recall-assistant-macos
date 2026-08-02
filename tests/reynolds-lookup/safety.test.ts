@@ -3,7 +3,7 @@ import { analyzePhonePasses, maskPhone, normalizePhoneCandidate, phoneCandidates
 import { canTransition, ReynoldsActionBudget, ReynoldsStateMachine } from "../../src/reynolds-lookup/shared/state-machine";
 import { visualFingerprint } from "../../src/reynolds-lookup/shared/fingerprint";
 import { reynoldsSettingsSchema, screenProfileSchema, startReynoldsJobSchema } from "../../src/reynolds-lookup/shared/schemas";
-import { classifyReynoldsResultsText, hasVerifiedVinRecognition, partitionReynoldsResumeErrors, reynoldsResultsHeaderBand, reynoldsVinTextRegion } from "../../src/reynolds-lookup/main/job-engine";
+import { classifyReynoldsResultsText, hasVerifiedVinRecognition, partitionReynoldsResumeErrors, reynoldsResultsHeaderBand, reynoldsVinTextRegion, verifyEnteredVin, VIN_SETTLE_SCHEDULE_MS } from "../../src/reynolds-lookup/main/job-engine";
 import { acquireVerifiedForeground } from "../../src/reynolds-lookup/main/screen-driver";
 
 describe("Reynolds safety rules", () => {
@@ -64,6 +64,45 @@ describe("Reynolds safety rules", () => {
     expect(hasVerifiedVinRecognition(vin, [{ text: vin, confidence: 3 }])).toBe(false);
     expect(hasVerifiedVinRecognition(vin, [{ text: vin, confidence: 3 }, { text: vin, confidence: 0 }])).toBe(true);
     expect(hasVerifiedVinRecognition(vin, [{ text: vin, confidence: 3 }, { text: "1FTFX1EF7HKE23409", confidence: 99 }])).toBe(false);
+  });
+
+  it("waits through a delayed Reynolds field update before accepting its exact accessible value", async () => {
+    const waits: number[] = [];
+    let reads = 0;
+    const verified = await verifyEnteredVin("1FTFX1EF7HKE23408", {
+      wait: async (milliseconds) => { waits.push(milliseconds); },
+      readAccessibleValue: async () => (++reads >= 2 ? "1FTFX1EF7HKE23408" : ""),
+      readOcr: async () => ({ text: "", confidence: 0 }),
+    });
+    expect(verified).toBe(true);
+    expect(waits).toEqual(VIN_SETTLE_SCHEDULE_MS.slice(0, 3));
+  });
+
+  it("uses multiple settled OCR frames when a remote Reynolds field has no accessibility value", async () => {
+    const samples = [
+      { text: "", confidence: 0 },
+      { text: "1FTFX1EF7HKE23408", confidence: 3 },
+      { text: "1FTFX1EF7HKE23408", confidence: 0 },
+    ];
+    let reads = 0;
+    const verified = await verifyEnteredVin("1FTFX1EF7HKE23408", {
+      wait: async () => undefined,
+      readAccessibleValue: async () => undefined,
+      readOcr: async () => samples[reads++] ?? { text: "", confidence: 0 },
+    });
+    expect(verified).toBe(true);
+    expect(reads).toBe(3);
+  });
+
+  it("never accepts a different VIN even after the complete settle window", async () => {
+    let ocrReads = 0;
+    const verified = await verifyEnteredVin("1FTFX1EF7HKE23408", {
+      wait: async () => undefined,
+      readAccessibleValue: async () => "1FTFX1EF7HKE23409",
+      readOcr: async () => ({ text: ++ocrReads % 2 ? "1FTFX1EF7HKE23409" : "", confidence: 99 }),
+    });
+    expect(verified).toBe(false);
+    expect(ocrReads).toBe(VIN_SETTLE_SCHEDULE_MS.length);
   });
 
   it("keeps input on Reynolds when it is already the exact foreground window", async () => {

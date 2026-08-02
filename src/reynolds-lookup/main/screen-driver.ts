@@ -1,4 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { ReynoldsConnectionStatus, ReynoldsRect, ReynoldsScreenProfile } from "../shared/contracts";
 import { ReynoldsActionBudget } from "../shared/state-machine";
@@ -40,6 +43,7 @@ export interface ReynoldsScreenDriver {
   beginTransaction(profile: ReynoldsScreenProfile): Promise<void>;
   capture(profile: ReynoldsScreenProfile, region: ReynoldsRect): Promise<Buffer>;
   replaceVin(profile: ReynoldsScreenProfile, vin: string, budget: ReynoldsActionBudget): Promise<void>;
+  readVinValue(profile: ReynoldsScreenProfile): Promise<string | undefined>;
   triggerSearch(profile: ReynoldsScreenProfile, budget: ReynoldsActionBudget, exceptional?: boolean): Promise<number>;
   finishPassiveTransaction(): void;
   dispose(): Promise<void>;
@@ -49,12 +53,15 @@ class PowerShellNativeHelper {
   private child?: ChildProcessWithoutNullStreams;
   private lines?: Interface;
   private nextId = 0;
+  private helperDirectory?: string;
   private readonly pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout }>();
 
   private start(): void {
     if (this.child && !this.child.killed) return;
-    const encoded = Buffer.from(REYNOLDS_NATIVE_HELPER_SCRIPT, "utf16le").toString("base64");
-    this.child = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    this.helperDirectory = mkdtempSync(path.join(tmpdir(), "nhtsa-reynolds-helper-"));
+    const helperPath = path.join(this.helperDirectory, "screen-helper.ps1");
+    writeFileSync(helperPath, REYNOLDS_NATIVE_HELPER_SCRIPT, { encoding: "utf8", flag: "wx" });
+    this.child = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helperPath], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     this.lines = createInterface({ input: this.child.stdout });
     this.lines.on("line", (line) => {
       let reply: NativeResponse;
@@ -70,7 +77,10 @@ class PowerShellNativeHelper {
       this.pending.clear();
     };
     this.child.once("error", (error) => fail(`The Windows screen helper could not start: ${error.message}`));
-    this.child.once("exit", (code) => { if (code !== 0) fail(`The Windows screen helper stopped unexpectedly (${code ?? "unknown"}).`); });
+    this.child.once("exit", (code) => {
+      if (code !== 0) fail(`The Windows screen helper stopped unexpectedly (${code ?? "unknown"}).`);
+      this.cleanupHelperDirectory();
+    });
   }
 
   async invoke<T>(command: string, details: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
@@ -91,6 +101,13 @@ class PowerShellNativeHelper {
     this.lines?.close();
     this.child.kill();
     this.child = undefined;
+    this.cleanupHelperDirectory();
+  }
+
+  private cleanupHelperDirectory(): void {
+    if (!this.helperDirectory) return;
+    rmSync(this.helperDirectory, { recursive: true, force: true });
+    this.helperDirectory = undefined;
   }
 }
 
@@ -167,8 +184,23 @@ export class GuardedReynoldsScreenDriver implements ReynoldsScreenDriver {
     const y = window.Y + Math.round(profile.vinClickPoint.y);
     await this.helper.invoke("click", { x, y });
     await this.requireForeground(window);
+    await new Promise((resolve) => setTimeout(resolve, 120));
     budget.recordInput("select-vin"); await this.helper.invoke("selectAll");
+    await new Promise((resolve) => setTimeout(resolve, 90));
     budget.recordInput("type-vin"); await this.helper.invoke("typeText", { text: vin });
+    await new Promise((resolve) => setTimeout(resolve, 220));
+  }
+
+  async readVinValue(profile: ReynoldsScreenProfile): Promise<string | undefined> {
+    const window = await this.resolveWindow(profile);
+    await this.requireForeground(window);
+    const response = await this.helper.invoke<{ value?: string | null; supported?: boolean }>("automationValue", {
+      x: window.X + Math.round(profile.vinClickPoint.x),
+      y: window.Y + Math.round(profile.vinClickPoint.y),
+    });
+    if (!response?.supported || typeof response.value !== "string") return undefined;
+    const normalized = response.value.replace(/\s+/g, "").trim().toUpperCase();
+    return normalized || undefined;
   }
 
   async triggerSearch(profile: ReynoldsScreenProfile, budget: ReynoldsActionBudget, exceptional = false): Promise<number> {
@@ -223,6 +255,7 @@ export class UnsupportedReynoldsScreenDriver implements ReynoldsScreenDriver {
   beginTransaction(): Promise<void> { return Promise.reject(this.error()); }
   capture(): Promise<Buffer> { return Promise.reject(this.error()); }
   replaceVin(): Promise<void> { return Promise.reject(this.error()); }
+  readVinValue(): Promise<string | undefined> { return Promise.reject(this.error()); }
   triggerSearch(): Promise<number> { return Promise.reject(this.error()); }
   finishPassiveTransaction(): void {}
   dispose(): Promise<void> { return Promise.resolve(); }

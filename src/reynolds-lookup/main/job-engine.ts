@@ -86,6 +86,35 @@ export function hasVerifiedVinRecognition(expectedVin: string, samples: Array<{ 
   return exact.some((sample) => sample.confidence >= 65) || exact.length >= 2;
 }
 
+export const VIN_SETTLE_SCHEDULE_MS = [500, 350, 450, 650] as const;
+
+interface EnteredVinVerification {
+  wait(milliseconds: number): Promise<void>;
+  readAccessibleValue(): Promise<string | undefined>;
+  readOcr(): Promise<{ text: string; confidence: number }>;
+  onReading?(): void;
+}
+
+export async function verifyEnteredVin(
+  expectedVin: string,
+  verification: EnteredVinVerification,
+  schedule: readonly number[] = VIN_SETTLE_SCHEDULE_MS,
+): Promise<boolean> {
+  const ocrSamples: Array<{ text: string; confidence: number }> = [];
+  let exactAccessibleReads = 0;
+  for (const waitMs of schedule) {
+    await verification.wait(waitMs);
+    verification.onReading?.();
+    const accessibleValue = await verification.readAccessibleValue().catch(() => undefined);
+    exactAccessibleReads = accessibleValue === expectedVin ? exactAccessibleReads + 1 : 0;
+    if (exactAccessibleReads >= 2) return true;
+    const recognized = await verification.readOcr();
+    ocrSamples.push(recognized);
+    if (hasVerifiedVinRecognition(expectedVin, ocrSamples)) return true;
+  }
+  return false;
+}
+
 export class ReynoldsJobEngine {
   private readonly machine = new ReynoldsStateMachine();
   private journal?: ReynoldsJournal;
@@ -294,17 +323,18 @@ export class ReynoldsJobEngine {
     const budget = new ReynoldsActionBudget();
     let entered = false;
     for (let attempt = 1; attempt <= settings.maximumVinEntryRetries; attempt += 1) {
+      if (attempt > 1) await delay(750);
       if (attempt === 1) this.transition("FOCUS_VIN_FIELD");
       this.transition("ENTER_VIN"); await this.dependencies.driver.replaceVin(profile, record.vin, budget);
       this.transition("VERIFY_ENTERED_VIN");
-      const verificationSamples: Array<{ text: string; confidence: number }> = [];
-      for (let frame = 0; frame < 2; frame += 1) {
-        await delay(frame === 0 ? 500 : 280);
-        this.snapshotValue.ocrStatus = "reading"; this.emit();
-        const recognized = await this.dependencies.ocr.recognizeVin(await this.dependencies.driver.capture(profile, reynoldsVinTextRegion(profile)));
-        verificationSamples.push(recognized);
-        if (hasVerifiedVinRecognition(record.vin, verificationSamples)) { entered = true; break; }
-      }
+      entered = await verifyEnteredVin(record.vin, {
+        wait: delay,
+        readAccessibleValue: () => this.dependencies.driver.readVinValue(profile),
+        readOcr: async () => this.dependencies.ocr.recognizeVin(
+          await this.dependencies.driver.capture(profile, reynoldsVinTextRegion(profile)),
+        ),
+        onReading: () => { this.snapshotValue.ocrStatus = "reading"; this.emit(); },
+      });
       if (entered) break;
     }
     if (!entered) throw new AttentionError("The VIN field could not be visually verified. Search was not activated.");
@@ -350,6 +380,9 @@ export class ReynoldsJobEngine {
     this.journal!.lockedTransaction = undefined;
     this.transition("COMPLETE_ROW");
     await this.saveProgress();
+    // Let Reynolds finish its own asynchronous field/result housekeeping before
+    // the next row receives focus. This preserves one browser/session-style flow.
+    await delay(700);
   }
 
   private async waitForResult(record: ReynoldsJobRecord, settings: ReynoldsSettings, budget: ReynoldsActionBudget, baseline: string): Promise<{ kind: "no-record" | "result" }> {

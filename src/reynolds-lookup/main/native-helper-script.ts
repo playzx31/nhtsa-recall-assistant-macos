@@ -124,10 +124,13 @@ public static class ReynoldsNative {
     if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) != inputs.Length) throw new InvalidOperationException("Windows did not accept Ctrl+A.");
   }
   public static void TypeText(string value) {
-    var inputs = new List<INPUT>();
-    foreach (char valueChar in value) { inputs.Add(Key(0, KEYEVENTF_UNICODE, valueChar)); inputs.Add(Key(0, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, valueChar)); }
-    var array = inputs.ToArray();
-    if (SendInput((uint)array.Length, array, Marshal.SizeOf(typeof(INPUT))) != array.Length) throw new InvalidOperationException("Windows did not accept the requested text.");
+    foreach (char valueChar in value) {
+      var inputs = new [] { Key(0, KEYEVENTF_UNICODE, valueChar), Key(0, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, valueChar) };
+      if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) != inputs.Length) throw new InvalidOperationException("Windows did not accept the requested text.");
+      // Reynolds can process text-change events asynchronously. A small fixed
+      // interval prevents later characters from overtaking its field updates.
+      System.Threading.Thread.Sleep(30);
+    }
   }
   public static void F5() {
     var inputs = new [] { Key(VK_F5), Key(VK_F5, KEYEVENTF_KEYUP) };
@@ -177,6 +180,27 @@ function Get-AutomationElements($handle) {
   }
 }
 
+function Get-AutomationValueAt($x, $y) {
+  try {
+    Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+    Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+    $point = New-Object System.Windows.Point([double]$x, [double]$y)
+    $item = [System.Windows.Automation.AutomationElement]::FromPoint($point)
+    for ($depth = 0; $depth -lt 6 -and $null -ne $item; $depth++) {
+      try {
+        $candidate = $item.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty, $true)
+        if ($candidate -ne [System.Windows.Automation.AutomationElement]::NotSupported) {
+          return @{ value = [string]$candidate; supported = $true }
+        }
+      } catch { }
+      $item = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($item)
+    }
+  } catch { }
+  # Remote/canvas Reynolds clients may not publish a ValuePattern. The main
+  # process keeps exact OCR verification as the safe fallback in that case.
+  return @{ value = $null; supported = $false }
+}
+
 while (($line = [Console]::In.ReadLine()) -ne $null) {
   if ([string]::IsNullOrWhiteSpace($line)) { continue }
   try {
@@ -189,6 +213,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
       'cursor' { $point = New-Object ReynoldsNative+POINT; [void][ReynoldsNative]::GetCursorPos([ref]$point); @{ x=$point.X; y=$point.Y } }
       'capture' { @{ png = [ReynoldsNative]::Capture([int]$request.x, [int]$request.y, [int]$request.width, [int]$request.height) } }
       'automation' { @( Get-AutomationElements ([Int64]$request.handle) ) }
+      'automationValue' { Get-AutomationValueAt ([int]$request.x) ([int]$request.y) }
       'click' { [ReynoldsNative]::Click([int]$request.x, [int]$request.y); @{ sent=$true } }
       'selectAll' { [ReynoldsNative]::SelectAll(); @{ sent=$true } }
       'typeText' { [ReynoldsNative]::TypeText([string]$request.text); @{ sent=$true } }
