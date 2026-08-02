@@ -71,8 +71,11 @@ export function InventoryScraperView() {
     await perform(async () => {
       const checked = await window.inventoryScraper.validateWebsites(raw.split(/\r?\n/));
       setValidation(checked);
-      if (!checked.accepted.length || checked.rejected.length) throw new Error("Correct the rejected website addresses before starting.");
+      if (!checked.accepted.length) throw new Error("No valid dealership websites are ready to run.");
       setSnapshot(await window.inventoryScraper.start({ websites: checked.accepted, options: { includeNew: false, includeUsed: true, maximumMinutesPerSite: settings.maximumMinutesPerSite, retryFailedSites: settings.retryFailedSites } }));
+      if (checked.rejected.length) {
+        setMessage(`Started ${checked.accepted.length} validated website${checked.accepted.length === 1 ? "" : "s"}. ${checked.rejected.length} rejected entr${checked.rejected.length === 1 ? "y was" : "ies were"} skipped safely.`);
+      }
     });
   }
 
@@ -89,7 +92,7 @@ export function InventoryScraperView() {
           <label className="inventory-time-limit"><span><strong>Time per website</strong><small>Maximum processing time</small></span><select value={settings.maximumMinutesPerSite} disabled={running} onChange={(event) => void persist({ ...settings, maximumMinutesPerSite: Number(event.target.value) })}>{[5,10,15,20,30].map((minutes) => <option key={minutes} value={minutes}>{minutes} minutes</option>)}</select></label>
         </div>
         <button className="inventory-output-picker" disabled={running || busy} onClick={() => void chooseOutput()}><FolderOpen size={16} /><span><small>Output folder</small><strong>{settings.outputDirectory || "Choose where scraper workbooks will be saved"}</strong></span></button>
-        <div className="inventory-config-footer"><span><ShieldCheck size={14} /> Used Ford only · one website at a time · popups closed safely · incomplete sites are labeled</span><button className="button primary large" disabled={running || busy || !validation?.accepted.length || Boolean(validation?.rejected.length)} onClick={() => void start()}><Play size={16} /> Start used Ford scrape</button></div>
+        <div className="inventory-config-footer"><span><ShieldCheck size={14} /> Used Ford only · one website at a time · popups closed safely · incomplete sites are labeled</span><button className="button primary large" disabled={running || busy || !validation?.accepted.length} onClick={() => void start()}><Play size={16} /> Start used Ford scrape</button></div>
       </div>
     </section>
     <ScrapeProgress snapshot={snapshot} busy={busy} onCancel={() => void perform(async () => setSnapshot(await window.inventoryScraper.cancel()))} onResume={() => void perform(async () => setSnapshot(await window.inventoryScraper.resume()))} onRetry={(siteId) => void perform(async () => setSnapshot(await window.inventoryScraper.retrySite(siteId)))} />

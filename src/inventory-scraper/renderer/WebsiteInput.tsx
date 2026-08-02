@@ -25,6 +25,7 @@ export function WebsiteInput({ raw, validation, disabled, onChange, onValidate, 
       {validation && <div className="inventory-validation-results">
         {validation.accepted.map((site) => <div className="inventory-url-row accepted" key={site.id}><div><strong>{site.normalizedUrl}</strong><span>{site.domainDuplicate ? "Same domain appears more than once" : "Public HTTP/HTTPS address accepted"}</span></div><button title="Remove website" disabled={disabled} onClick={() => onRemove(site.originalUrl)}><Trash2 size={14} /></button></div>)}
         {validation.rejected.map((site, index) => <div className="inventory-url-row rejected" key={`${site.originalUrl}-${index}`}><div><strong>{site.originalUrl || "Blank entry"}</strong><span>{site.reason}</span></div></div>)}
+        {validation.rejected.length > 0 && validation.accepted.length > 0 && <p className="inventory-inline-warning">{validation.rejected.length} rejected entr{validation.rejected.length === 1 ? "y will" : "ies will"} be skipped. The {validation.accepted.length} validated website{validation.accepted.length === 1 ? " is" : "s are"} ready to start.</p>}
         {validation.duplicateUrls.length > 0 && <p className="inventory-inline-warning">{validation.duplicateUrls.length} exact duplicate URL{validation.duplicateUrls.length === 1 ? " was" : "s were"} removed.</p>}
       </div>}
     </div>
