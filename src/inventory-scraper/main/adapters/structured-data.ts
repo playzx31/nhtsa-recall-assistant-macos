@@ -2,7 +2,7 @@ import type { InventoryMethod, VehicleCandidate } from "../../shared/contracts";
 import type { AdapterContext, AdapterExtraction, InventoryAdapter, PageSnapshot } from "./types";
 
 const MAX_OBJECTS = 20_000;
-const VIN_KEYS = ["vehicleidentificationnumber", "vin"];
+const VIN_KEYS = ["vehicleidentificationnumber", "vehiclevin", "vin"];
 
 function ownValue(record: Record<string, unknown>, names: string[]): unknown {
   const entries = Object.entries(record);
@@ -30,28 +30,28 @@ function modelFromName(value: unknown): string {
 function candidateFromRecord(record: Record<string, unknown>, context: AdapterContext, method: InventoryMethod): VehicleCandidate | null {
   const vin = ownValue(record, VIN_KEYS);
   if (vin === undefined) return null;
-  const name = ownValue(record, ["name", "title"]);
+  const name = ownValue(record, ["vehiclename", "name", "title"]);
   const offers = ownValue(record, ["offers"]);
   const offerRecord = offers && typeof offers === "object" && !Array.isArray(offers) ? offers as Record<string, unknown> : {};
   return {
     vin: stringValue(vin),
-    year: stringValue(ownValue(record, ["modeldate", "modelyear", "year"])),
-    make: stringValue(ownValue(record, ["manufacturer", "make", "brand"])),
-    model: stringValue(ownValue(record, ["model"])) || modelFromName(name),
-    trim: stringValue(ownValue(record, ["vehicleconfiguration", "trim"])),
-    stockNumber: stringValue(ownValue(record, ["skunumber", "sku", "stocknumber", "stock"])),
-    condition: stringValue(ownValue(record, ["itemcondition", "condition", "newused"])),
-    mileage: stringValue(ownValue(record, ["mileagefromodometer", "mileage"])),
-    exteriorColor: stringValue(ownValue(record, ["color", "exteriorcolor"])),
-    interiorColor: stringValue(ownValue(record, ["interiorcolor"])),
-    price: stringValue(ownValue(record, ["price"])) || stringValue(ownValue(offerRecord, ["price"])),
-    bodyStyle: stringValue(ownValue(record, ["bodystyle", "bodytype"])),
-    drivetrain: stringValue(ownValue(record, ["drivetrain", "drivewheelconfiguration"])),
-    engine: stringValue(ownValue(record, ["engine", "vehicleengine"])),
-    transmission: stringValue(ownValue(record, ["transmission"])),
-    dealershipName: stringValue(ownValue(record, ["seller", "dealer", "dealershipname"])) || context.dealershipName,
+    year: stringValue(ownValue(record, ["vehicleyear", "vehicleruleadjustedyear", "modeldate", "modelyear", "year"])),
+    make: stringValue(ownValue(record, ["vehiclemake", "manufacturer", "make", "brand"])),
+    model: stringValue(ownValue(record, ["vehiclemodel", "model"])) || modelFromName(name),
+    trim: stringValue(ownValue(record, ["vehicletrim", "vehicleruleadjustedtrim", "vehicleconfiguration", "trim"])),
+    stockNumber: stringValue(ownValue(record, ["vehiclestocknumber", "skunumber", "sku", "stocknumber", "stock"])),
+    condition: stringValue(ownValue(record, ["vehicletype", "vehiclecondition", "itemcondition", "condition", "newused"])),
+    mileage: stringValue(ownValue(record, ["vehiclemileage", "mileagefromodometer", "mileage"])),
+    exteriorColor: stringValue(ownValue(record, ["exteriorcolorlabel", "vehiclegenericcolor", "color", "exteriorcolor"])),
+    interiorColor: stringValue(ownValue(record, ["interiorcolorlabel", "interiorcolor"])),
+    price: stringValue(ownValue(record, ["vehicleinternetprice", "taggingprice", "price"])) || stringValue(ownValue(offerRecord, ["price"])),
+    bodyStyle: stringValue(ownValue(record, ["vehiclebodystyle", "vehiclebodytype", "bodystyle", "bodytype"])),
+    drivetrain: stringValue(ownValue(record, ["vehicledrivetrain", "drivetrain", "drivewheelconfiguration"])),
+    engine: stringValue(ownValue(record, ["vehicleengine", "engine"])),
+    transmission: stringValue(ownValue(record, ["vehicletransmission", "transmission"])),
+    dealershipName: stringValue(ownValue(record, ["vehiclelocation", "dealername", "seller", "dealer", "dealershipname"])) || context.dealershipName,
     submittedUrl: context.submittedUrl,
-    sourceUrl: String(stringValue(ownValue(record, ["url"])) || context.sourceUrl),
+    sourceUrl: String(stringValue(ownValue(record, ["vehicledetailurl", "redirectlocation", "url"])) || context.sourceUrl),
     collectedAt: context.collectedAt,
     method,
   };

@@ -7,6 +7,13 @@ export function collectInventoryPageSnapshot(publicJson: unknown[] = []): PageSn
     try { return JSON.parse(trimmed) as unknown; } catch { return undefined; }
   };
   const text = (value: string | null | undefined, limit = 100_000): string => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, limit);
+  const elementText = (element: Element, limit = 8_000): string => {
+    const rendered = element instanceof HTMLElement ? element.innerText : "";
+    if (rendered) return text(rendered, limit);
+    // JSDOM and a few dealer widgets do not expose innerText. Joining the
+    // direct child nodes preserves the visual separation between fields.
+    return text(Array.from(element.childNodes).map((node) => node.textContent ?? "").join(" "), limit);
+  };
   const absolute = (value: string | null | undefined): string => {
     try { return new URL(value ?? "", document.baseURI).toString(); } catch { return ""; }
   };
@@ -33,17 +40,37 @@ export function collectInventoryPageSnapshot(publicJson: unknown[] = []): PageSn
   const cardContainerSelector = [
     "[itemtype*='Vehicle']", ".vehicle-card", ".inventory-listing", ".vehicle-listing",
     ".srp-vehicle-box", ".clean-design-srp-card", ".inventory-panel.vehicle",
-    ".inventory-item", ".vehicle-item", "[class*='inventory-result']", "[class*='vehicle-result']", "article",
+    ".srp-card", ".invMainCell", ".inventory-item", ".vehicle-item",
+    "[class*='inventory-result']", "[class*='vehicle-result']", "article",
   ].join(",");
-  const detailLinkSelector = "a[href*='/viewdetails/'],a[href*='/vehicle-details/'],a[href*='/vdp/']";
+  const detailLinkSelector = [
+    "a[href*='/viewdetails/']", "a[href*='/vehicle-details/']", "a[href*='/vdp/']",
+    "a[href*='/details/used-']", "a[href*='/Inventory/Details/']", "a[href*='/inventory/used-']",
+    "a[href*='/used-']", "a[href*='/used/Ford/']",
+  ].join(",");
   const cardRootSelector = `${cardContainerSelector},${detailLinkSelector}`;
   const cardSelectors = [cardRootSelector, "[data-vin]", "[data-vehicle-vin]", "[data-stock-number]"];
+  const listingRootForMatch = (matched: Element): Element => {
+    if (matched.matches(cardContainerSelector)) return matched;
+    const known = matched.closest(cardContainerSelector);
+    if (known) return known;
+    const matchedHref = matched instanceof HTMLAnchorElement ? matched.getAttribute("href") ?? "" : "";
+    let current = matched.parentElement;
+    for (let depth = 0; current && depth < 8; depth += 1, current = current.parentElement) {
+      const content = elementText(current, 8_000);
+      const detailTargets = new Set(Array.from(current.querySelectorAll(detailLinkSelector)).map((link) => absolute(link.getAttribute("href"))).filter(Boolean));
+      if (detailTargets.size > 1) break;
+      const vins = new Set(content.match(/\b[A-HJ-NPR-Z0-9]{17}\b/gi) ?? []);
+      if (detailTargets.size <= 1 && vins.size <= 1 && /\b(?:19|20)\d{2}\s+Ford\b/i.test(content) && /\b[\d,]+\s*(?:miles?|mi)\b/i.test(content)) return current;
+    }
+    return matched;
+  };
   const cards: PageSnapshot["cards"] = [];
   const seenCards = new Set<Element>();
   for (const matched of Array.from(document.querySelectorAll(cardSelectors.join(","))).slice(0, 5_000)) {
     // VIN attributes often live on an icon, image, or finance widget. Lift those
     // nodes to the complete listing card before extracting fields.
-    const element = matched.matches(cardContainerSelector) ? matched : matched.closest(cardContainerSelector) ?? matched;
+    const element = listingRootForMatch(matched);
     if (seenCards.has(element)) continue;
     seenCards.add(element);
     const attributes: Record<string, string> = {};
@@ -70,13 +97,17 @@ export function collectInventoryPageSnapshot(publicJson: unknown[] = []): PageSn
       .map((value) => text(value, 500))
       .find((value) => /(?:19|20)\d{2}\s+Ford\b/i.test(value));
     if (heading) attributes["data-title"] = heading;
-    const link = element.matches("a[href]") ? element : element.querySelector("a[href*='/viewdetails/'],a[href*='/vehicle-details/'],a[href*='/vdp/'],a[href]");
+    const link = element.matches("a[href]") ? element : element.querySelector(`${detailLinkSelector},a[href]`);
     const href = absolute(link?.getAttribute("href"));
     if (!attributes["data-condition"]) {
-      if (/\/(?:used|pre[-_]?owned)\//i.test(href) || /\b(?:used|pre-owned)\b/i.test(text(element.textContent, 2_000))) attributes["data-condition"] = "used";
+      if (/\/(?:used|pre[-_]?owned)(?:[-/]|$)/i.test(href) || /\b(?:used|pre-owned|certified pre-owned)\b/i.test(text(element.textContent, 2_000))) attributes["data-condition"] = "used";
       else if (/\/new\//i.test(href)) attributes["data-condition"] = "new";
     }
-    cards.push({ text: text(element.textContent, 8_000), href, attributes });
+    const card = { text: elementText(element, 8_000), href, attributes };
+    const duplicateIndex = href ? cards.findIndex((existing) => existing.href === href) : -1;
+    if (duplicateIndex >= 0) {
+      if (card.text.length > cards[duplicateIndex].text.length) cards[duplicateIndex] = card;
+    } else cards.push(card);
   }
   const buttons = Array.from(document.querySelectorAll("button, [role='button']")).slice(0, 1_000).map((button) => ({
     text: text(button.textContent, 500),

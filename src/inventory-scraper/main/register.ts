@@ -25,7 +25,7 @@ export async function registerInventoryScraperModule(options: RegisterOptions): 
   const root = path.join(options.userDataPath, "inventory-scraper");
   const settingsStore = new InventorySettingsStore(path.join(root, "settings"));
   const journal = new InventoryJournalStore(path.join(root, "jobs"));
-  const browser = new InventoryBrowserSession(path.join(root, "browser-state.json"));
+  const browser = new InventoryBrowserSession(path.join(root, "chrome-profile"));
   const crawler = new DealershipCrawler(browser);
   const exporter = new InventoryWorkbookExporter();
   const importer = new InventoryUrlImportService();

@@ -1,7 +1,7 @@
 import type { Page, Response } from "playwright-core";
 import type { ExcludedVehicle, InventoryMethod, InventoryScrapeOptions, InventoryVehicle, SiteProgress, SubmittedWebsite, VehicleCandidate } from "../shared/contracts";
 import { assertPublicWebsiteUrl, sameDealershipHost } from "../shared/url-policy";
-import { cleanText, deduplicateVehicles, validateVehicleCandidate } from "../shared/vehicle";
+import { cleanText, deduplicateVehicles, normalizedFordMake, validateVehicleCandidate } from "../shared/vehicle";
 import { InventoryAdapterRegistry } from "./adapters/registry";
 import type { PageSnapshot } from "./adapters/types";
 import { InventoryBrowserSession } from "./browser";
@@ -64,6 +64,7 @@ function throwIfCancelled(signal: AbortSignal): void {
 export function guessedUsedFordInventoryUrls(rootUrl: string): string[] {
   const origin = new URL(rootUrl).origin;
   return [
+    `${origin}/searchused.aspx?Make=Ford`,
     `${origin}/inventory/used/ford`,
     `${origin}/used-inventory/ford`,
     `${origin}/used-vehicles/ford`,
@@ -71,6 +72,9 @@ export function guessedUsedFordInventoryUrls(rootUrl: string): string[] {
     `${origin}/used-inventory/`,
     `${origin}/used-vehicles/`,
     `${origin}/inventory/used`,
+    `${origin}/ford-for-sale`,
+    `${origin}/cars-for-sale`,
+    `${origin}/newandusedcars?clearall=1`,
   ];
 }
 
@@ -138,9 +142,24 @@ async function expandDynamicInventory(page: Page, signal: AbortSignal): Promise<
     await page.waitForTimeout(650);
     const overlay = await dismissNonEssentialOverlays(page);
     if (overlay.humanVerificationVisible) throw new InventorySiteError("The dealership displayed a human-verification page.", "blocked");
-    const listingSignals = await page.locator("[data-vin], [data-vehicle-vin], a[href*='/viewdetails/'], a[href*='/vdp/']").count().catch(() => 0);
+    const listingSignals = await page.locator("[data-vin], [data-vehicle-vin], .vehicle-card, .srp-card, .invMainCell, a[href*='/viewdetails/'], a[href*='/vdp/'], a[href*='/details/used-'], a[href*='/Inventory/Details/'], a[href*='/inventory/used-'], a[href*='/used-']").count().catch(() => 0);
     if (!guard.recordHeight(listingSignals)) break;
   }
+}
+
+async function waitForProtectedPageRecovery(page: Page): Promise<boolean> {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const [title, body] = await Promise.all([
+      page.title().catch(() => ""),
+      page.locator("body").innerText().catch(() => ""),
+    ]);
+    const hostname = (() => { try { return new URL(page.url()).hostname; } catch { return ""; } })();
+    const blockedText = /(?:access denied|forbidden|verify you are human|security challenge|unusual traffic|captcha)/i.test(`${title} ${body.slice(0, 4_000)}`);
+    if (body.trim().length >= 300 && !blockedText && title.trim().toLowerCase() !== hostname.toLowerCase()) return true;
+    await page.waitForTimeout(250);
+  }
+  return false;
 }
 
 export class DealershipCrawler {
@@ -186,12 +205,18 @@ export class DealershipCrawler {
         extractionMethod = strongerMethod(extractionMethod, method);
         for (const candidate of extraction.candidates) {
           if (detailPage) candidate.method = "detail-page";
+          if (detailPage) {
+            const fordPath = snapshot.url.match(/\/used\/Ford\/((?:19|20)\d{2})-Ford-/i);
+            if (fordPath && !cleanText(candidate.year, 20)) candidate.year = fordPath[1];
+            if (fordPath && !cleanText(candidate.make, 50)) candidate.make = "Ford";
+          }
+          if (detailPage && !cleanText(candidate.condition, 50)) candidate.condition = "used";
           if (!cleanText(candidate.condition, 50) && /(?:used|pre[-_]?owned)/i.test(`${candidate.sourceUrl} ${snapshot.url}`)) candidate.condition = "used";
           const evidence = candidateKey(candidate);
           if (evidenceSeen.has(evidence)) continue;
           evidenceSeen.add(evidence);
           const vin = cleanText(candidate.vin, 100).toUpperCase();
-          if (vin) candidateVins.add(vin);
+          if (vin && normalizedFordMake(candidate.make)) candidateVins.add(vin);
           const validated = validateVehicleCandidate(candidate);
           if (validated.vehicle) {
             if (validated.vehicle.condition === "new") {
@@ -224,9 +249,16 @@ export class DealershipCrawler {
         const response = await opened.page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 }).catch((error) => {
           throw new InventorySiteError(`The dealership page could not be loaded: ${error instanceof Error ? error.message : String(error)}`, "failed");
         });
-        if (response?.status() === 403 || response?.status() === 429) throw new InventorySiteError(`The dealership returned HTTP ${response.status()} and blocked or rate-limited access.`, "blocked");
+        if ((response?.status() === 403 || response?.status() === 429) && !await waitForProtectedPageRecovery(opened.page)) {
+          throw new InventorySiteError(`The dealership returned HTTP ${response.status()} and blocked or rate-limited access.`, "blocked");
+        }
         if (response && response.status() >= 500) throw new InventorySiteError(`The dealership returned a temporary server error (HTTP ${response.status()}).`, "failed");
-        if (response && response.status() >= 400) continue;
+        if (response && response.status() >= 400 && response.status() !== 403 && response.status() !== 429) {
+          if (guard.pagesVisited === 1 && response.status() === 404) {
+            enqueue([`${new URL(site.normalizedUrl).origin}/`, ...guessedUsedFordInventoryUrls(site.normalizedUrl)]);
+          }
+          continue;
+        }
         assertSafeLoadedPage(opened.page, site.normalizedUrl, response);
         await opened.page.waitForTimeout(450);
         const overlay = await dismissNonEssentialOverlays(opened.page);
@@ -258,6 +290,13 @@ export class DealershipCrawler {
         }
 
         const scopedLinks = discoverInventoryLinks(snapshot, site.normalizedUrl).filter(isUsedFordScopeUrl);
+        const loadedUrl = new URL(opened.page.url());
+        if (/\/searchused\.aspx$/i.test(loadedUrl.pathname) && !isUsedFordScopeUrl(loadedUrl.toString())) {
+          loadedUrl.searchParams.set("Make", "Ford");
+          queue.splice(0, queue.length);
+          enqueue([loadedUrl.toString()]);
+          continue;
+        }
         if (!isUsedFordScopeUrl(url) && scopedLinks.length) {
           queue.splice(0, queue.length);
           enqueue(scopedLinks.slice(0, 4));
@@ -272,13 +311,48 @@ export class DealershipCrawler {
           await expandDynamicInventory(opened.page, signal);
           snapshot = await opened.page.evaluate(collectInventoryPageSnapshot, opened.takePublicJson()) as PageSnapshot;
         }
+        const pageSnapshots = [snapshot];
+        const snapshotKey = (value: PageSnapshot): string => value.cards.map((card) => card.href || card.attributes["data-vin"] || card.text.slice(0, 120)).join("|");
+        const dynamicKeys = new Set([snapshotKey(snapshot)]);
+        const expectedOnPage = reportedInventoryCount(snapshot);
+        if (isUsedFordScopeUrl(url) && expectedOnPage && expectedOnPage > snapshot.cards.length) {
+          // DealerOn inventory pages sometimes paginate with a JavaScript-only
+          // “Next” link whose href is '#'. Capture each rendered page in the
+          // same browser tab instead of repeatedly refreshing or guessing URLs.
+          for (let pageIndex = 0; pageIndex < 50; pageIndex += 1) {
+            throwIfCancelled(signal);
+            const next = opened.page.getByRole("link", { name: /^Next(?:\s+Next Page|\s+Page)?$/i }).first();
+            const [visible, enabled, ariaDisabled, className] = await Promise.all([
+              next.isVisible().catch(() => false),
+              next.isEnabled().catch(() => false),
+              next.getAttribute("aria-disabled").catch(() => null),
+              next.getAttribute("class").catch(() => ""),
+            ]);
+            if (!visible || !enabled || ariaDisabled === "true" || /\bdisabled\b/i.test(className ?? "")) break;
+            await next.click({ timeout: 5_000 }).catch(() => undefined);
+            await opened.page.waitForTimeout(900);
+            const overlayAfterPage = await dismissNonEssentialOverlays(opened.page);
+            if (overlayAfterPage.humanVerificationVisible) throw new InventorySiteError("The dealership displayed a human-verification page.", "blocked");
+            const nextSnapshot = await opened.page.evaluate(collectInventoryPageSnapshot, opened.takePublicJson()) as PageSnapshot;
+            const nextKey = snapshotKey(nextSnapshot);
+            if (!nextKey || dynamicKeys.has(nextKey)) break;
+            dynamicKeys.add(nextKey);
+            pageSnapshots.push(nextSnapshot);
+            if (pageSnapshots.reduce((total, value) => total + value.cards.length, 0) >= expectedOnPage) break;
+          }
+        }
         const before = candidateVins.size;
-        collect(snapshot);
+        for (const renderedSnapshot of pageSnapshots) collect(renderedSnapshot);
         const after = candidateVins.size;
         const pageFordScoped = isUsedFordScopeUrl(url) || /\bused\s+ford\s+inventory\b/i.test(`${snapshot.title} ${snapshot.bodyText.slice(0, 4_000)}`);
         if (pageFordScoped) reportedCount = Math.max(reportedCount ?? 0, reportedInventoryCount(snapshot) ?? 0) || reportedCount;
-        for (const detail of discoverDetailLinks(snapshot, site.normalizedUrl)) {
-          if (/ford/i.test(detail) || candidateVins.has(vinFromUrl(detail))) detailUrls.add(detail);
+        for (const renderedSnapshot of pageSnapshots) {
+          for (const detail of discoverDetailLinks(renderedSnapshot, site.normalizedUrl)) {
+            if (/ford/i.test(detail) || candidateVins.has(vinFromUrl(detail))) detailUrls.add(detail);
+          }
+          for (const card of renderedSnapshot.cards) {
+            if (/\b(?:19|20)\d{2}\s+Ford\b/i.test(card.text) && isVehicleDetailUrl(card.href)) detailUrls.add(card.href);
+          }
         }
         const reportedListingComplete = reportedCount !== undefined && completeVehicleVinCount(vehicles) >= reportedCount;
         if (guard.recordGrowth(before, after) && !reportedListingComplete) {

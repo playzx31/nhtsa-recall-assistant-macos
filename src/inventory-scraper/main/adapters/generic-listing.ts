@@ -22,14 +22,15 @@ function textField(text: string, label: string): string {
 
 function titleParts(card: PageCardSnapshot): { year: string; make: string; model: string } {
   const title = attribute(card, ["data-title", "data-vehicle-name"]) || card.text;
-  const match = title.match(/\b((?:19|20)\d{2})\s+(Ford)\s+([A-Za-z0-9][A-Za-z0-9 -]{0,60}?)(?=\s+(?:VIN|Stock|New|Used|Price|Mileage|Exterior|Interior|Front Wheel Drive|Rear Wheel Drive|All Wheel Drive|AWD|4WD|FWD|RWD|Your Price)\b|[|,;\n]|$)/i);
+  const match = title.match(/\b((?:19|20)\d{2})\s+(Ford)\s+([A-Za-z0-9][A-Za-z0-9 -]{0,80}?)(?=\s*(?:VIN|Stock|New|Used|Price|Mileage|Exterior|Interior|Front Wheel Drive|Rear Wheel Drive|All Wheel Drive|AWD|4WD|FWD|RWD|Your Price)\b|[|,;\n]|$)/i);
   return { year: match?.[1] ?? "", make: match?.[2] ?? "", model: match?.[3]?.trim() ?? "" };
 }
 
 function mileageField(text: string): string {
-  return text.match(/\bMileage\s*[:#-]?\s*([\d,]+(?:\.\d+)?\s*(?:miles?|mi)?)/i)?.[1]?.trim()
-    ?? text.match(/\b([\d,]+(?:\.\d+)?)\s*(miles?|mi)\b/i)?.slice(1, 3).join(" ").trim()
-    ?? "";
+  const labeled = text.match(/\bMileage\s*[:#-]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:miles?|mi)?)/i)?.[1]?.trim();
+  if (labeled) return labeled;
+  const plain = text.match(/(?:^|\s)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(miles?|mi)\b/i);
+  return plain ? `${plain[1]} ${plain[2]}` : "";
 }
 
 function mileageValue(card: PageCardSnapshot): string {
@@ -40,7 +41,7 @@ function mileageValue(card: PageCardSnapshot): string {
 }
 
 function cardCandidate(card: PageCardSnapshot, context: AdapterContext): VehicleCandidate | null {
-  const vin = attribute(card, ["data-vin", "data-vehicle-vin", "vin"]) || card.text.match(VIN_PATTERN)?.[0] || "";
+  const vin = attribute(card, ["data-vin", "data-vehicle-vin", "vin"]) || card.text.match(VIN_PATTERN)?.[0] || card.href.match(VIN_PATTERN)?.[0] || "";
   if (!vin) return null;
   const title = titleParts(card);
   const mileage = mileageValue(card);

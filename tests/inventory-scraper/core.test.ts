@@ -17,7 +17,12 @@ const base: VehicleCandidate = {
 
 describe("inventory website policy", () => {
   it("prioritizes a filtered used-Ford route when starting from a dealership homepage", () => {
-    expect(guessedUsedFordInventoryUrls("https://dealer.example/")[0]).toBe("https://dealer.example/inventory/used/ford");
+    const guesses = guessedUsedFordInventoryUrls("https://dealer.example/");
+    expect(guesses[0]).toBe("https://dealer.example/searchused.aspx?Make=Ford");
+    expect(guesses).toContain("https://dealer.example/inventory/used/ford");
+    expect(guesses).toContain("https://dealer.example/searchused.aspx?Make=Ford");
+    expect(guesses).toContain("https://dealer.example/ford-for-sale");
+    expect(guesses).toContain("https://dealer.example/cars-for-sale");
   });
   it("parses simple quoted CSV website lists without executing cell content", () => {
     expect(parseSimpleCsv('name,url\r\n"Dealer, North",https://north.example/inventory\r\n')).toEqual([["name", "url"], ["Dealer, North", "https://north.example/inventory"]]);

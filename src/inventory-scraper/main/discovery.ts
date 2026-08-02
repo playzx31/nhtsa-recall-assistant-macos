@@ -1,8 +1,8 @@
 import { sameDealershipHost } from "../shared/url-policy";
 import type { PageSnapshot } from "./adapters/types";
 
-const INVENTORY_PATTERN = /(?:inventory|vehicles?|cars?|shop|search|used|pre[- ]?owned)/i;
-const DETAIL_PATTERN = /(?:vehicle[-_/ ]?detail|vehicle[-_/ ]?details|\/viewdetails\/|\/vdp\/|\/auto\/|\/inventory\/(?:used|new)\/(?:19|20)\d{2}-ford-[^/?#]+)/i;
+const INVENTORY_PATTERN = /(?:inventory|vehicles?|cars?|shop|search|used|pre[- ]?owned|for[- ]?sale)/i;
+const DETAIL_PATTERN = /(?:vehicle[-_/ ]?detail|vehicle[-_/ ]?details|\/viewdetails\/|\/vdp\/|\/auto\/|\/details\/used-|\/used\/ford\/(?:19|20)\d{2}-ford-|\/inventory\/details\/|\/inventory\/(?:used|new)[-\/](?:19|20)\d{2}-ford-[^/?#]+|\/used-[^/?#]*-[A-HJ-NPR-Z0-9]{17}(?:[/?#]|$))/i;
 const USED_PATTERN = /(?:\bused\b|pre[- ]?owned|certified)/i;
 const FORD_PATTERN = /\bford\b/i;
 const BLOCKED_PATTERN = /(?:access denied|forbidden|automated requests|unusual traffic|verify you are human|captcha|temporarily blocked|security check)/i;
@@ -62,7 +62,7 @@ export function isVehicleDetailUrl(url: string): boolean {
 export function isUsedFordInventoryPage(snapshot: PageSnapshot, url = snapshot.url): boolean {
   const headingEvidence = `${snapshot.title} ${snapshot.bodyText.slice(0, 4_000)}`;
   const urlEvidence = new URL(url).pathname + new URL(url).search;
-  const inventoryUrl = /(?:inventory|used[-_/ ]?(?:vehicles?|cars?)|pre[-_/ ]?owned|searchinventory)/i.test(urlEvidence);
+  const inventoryUrl = /(?:inventory|used[-_/ ]?(?:vehicles?|cars?)|pre[-_/ ]?owned|searchinventory|searchused|newandusedcars|cars?[-_/ ]?for[-_/ ]?sale|ford[-_/ ]?for[-_/ ]?sale)/i.test(urlEvidence);
   const visibleResults = reportedInventoryCount(snapshot) !== undefined || snapshot.cards.some((card) => /\b(?:19|20)\d{2}\s+Ford\b/i.test(card.text));
   return (inventoryUrl && visibleResults) || /\bused\s+ford\s+inventory\b/i.test(headingEvidence);
 }
@@ -72,8 +72,11 @@ export function isUsedFordScopeUrl(url: string): boolean {
     const parsed = new URL(url);
     const evidence = `${parsed.pathname} ${parsed.search}`;
     const explicitFordFilter = parsed.searchParams.get("make")?.toLowerCase() === "ford"
-      || /\/view-inventory\/ford(?:\/|$)/i.test(parsed.pathname);
-    return !/\bnew\b/i.test(evidence) && FORD_PATTERN.test(evidence) && (USED_PATTERN.test(evidence) || explicitFordFilter);
+      || /\/view-inventory\/ford(?:\/|$)/i.test(parsed.pathname)
+      || /\/(?:used-)?ford-(?:for-sale|inventory)(?:\/|$)/i.test(parsed.pathname)
+      || /\/ford-for-sale(?:[-/]|$)/i.test(parsed.pathname);
+    const usedSaleRoute = /(?:searchused|cars?[-_/ ]?for[-_/ ]?sale|ford[-_/ ]?for[-_/ ]?sale)/i.test(evidence);
+    return !/(?:^|[\/_-])new(?:[\/_-]|$)/i.test(parsed.pathname) && FORD_PATTERN.test(evidence) && (USED_PATTERN.test(evidence) || explicitFordFilter || usedSaleRoute);
   } catch {
     return false;
   }
