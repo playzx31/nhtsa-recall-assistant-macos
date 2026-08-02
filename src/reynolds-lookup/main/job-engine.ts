@@ -42,6 +42,13 @@ class AttentionError extends Error {
   constructor(message: string, readonly status: ReynoldsRowStatus = "NEEDS_ATTENTION") { super(message); }
 }
 
+export function partitionReynoldsResumeErrors(errors: ReynoldsRowError[]): { retryable: ReynoldsRowError[]; retained: ReynoldsRowError[] } {
+  return errors.reduce<{ retryable: ReynoldsRowError[]; retained: ReynoldsRowError[] }>((result, error) => {
+    result[error.searchTriggerCount === 0 ? "retryable" : "retained"].push(error);
+    return result;
+  }, { retryable: [], retained: [] });
+}
+
 function delay(milliseconds: number): Promise<void> { return new Promise((resolve) => setTimeout(resolve, milliseconds)); }
 function normalizedAnchor(value: string): string { return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
 
@@ -202,6 +209,12 @@ export class ReynoldsJobEngine {
       const locked = this.journal.lockedTransaction;
       this.recordError(locked.row, locked.vin, "NEEDS_ATTENTION", "The application closed during an active Reynolds transaction. Search was not repeated; the row was preserved for review.", locked.searchTriggerCount);
       this.journal.lockedTransaction = undefined;
+    }
+    const resumeErrors = partitionReynoldsResumeErrors(this.journal.errors);
+    if (resumeErrors.retryable.length > 0) {
+      this.journal.errors = resumeErrors.retained;
+      this.recalculateCounts();
+      this.log("info", `${resumeErrors.retryable.length} unsearched row${resumeErrors.retryable.length === 1 ? "" : "s"} returned to the queue.`, "Only rows with a verified Search count of zero are eligible for this safe retry.");
     }
     this.journal.screenProfileId = profile.id;
     const connection = this.snapshotValue.connection;

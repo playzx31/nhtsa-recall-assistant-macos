@@ -3,7 +3,8 @@ import { analyzePhonePasses, maskPhone, normalizePhoneCandidate, phoneCandidates
 import { canTransition, ReynoldsActionBudget, ReynoldsStateMachine } from "../../src/reynolds-lookup/shared/state-machine";
 import { visualFingerprint } from "../../src/reynolds-lookup/shared/fingerprint";
 import { reynoldsSettingsSchema, screenProfileSchema, startReynoldsJobSchema } from "../../src/reynolds-lookup/shared/schemas";
-import { classifyReynoldsResultsText, hasVerifiedVinRecognition, reynoldsResultsHeaderBand, reynoldsVinTextRegion } from "../../src/reynolds-lookup/main/job-engine";
+import { classifyReynoldsResultsText, hasVerifiedVinRecognition, partitionReynoldsResumeErrors, reynoldsResultsHeaderBand, reynoldsVinTextRegion } from "../../src/reynolds-lookup/main/job-engine";
+import { acquireVerifiedForeground } from "../../src/reynolds-lookup/main/screen-driver";
 
 describe("Reynolds safety rules", () => {
   it("enforces valid state transitions and blocks direct writes", () => {
@@ -63,6 +64,51 @@ describe("Reynolds safety rules", () => {
     expect(hasVerifiedVinRecognition(vin, [{ text: vin, confidence: 3 }])).toBe(false);
     expect(hasVerifiedVinRecognition(vin, [{ text: vin, confidence: 3 }, { text: vin, confidence: 0 }])).toBe(true);
     expect(hasVerifiedVinRecognition(vin, [{ text: vin, confidence: 3 }, { text: "1FTFX1EF7HKE23409", confidence: 99 }])).toBe(false);
+  });
+
+  it("keeps input on Reynolds when it is already the exact foreground window", async () => {
+    let focusRequests = 0;
+    const verified = await acquireVerifiedForeground(123, {
+      activeHandle: async () => 123,
+      requestForeground: async () => { focusRequests += 1; },
+      wait: async () => undefined,
+    });
+    expect(verified).toBe(true);
+    expect(focusRequests).toBe(0);
+  });
+
+  it("reclaims and verifies the exact Reynolds window after a transient app-focus handoff", async () => {
+    const activeHandles = [456, 456, 123];
+    let focusRequests = 0;
+    const verified = await acquireVerifiedForeground(123, {
+      activeHandle: async () => activeHandles.shift() ?? 123,
+      requestForeground: async () => { focusRequests += 1; },
+      wait: async () => undefined,
+    });
+    expect(verified).toBe(true);
+    expect(focusRequests).toBe(1);
+  });
+
+  it("still blocks all input when the exact Reynolds window cannot be verified", async () => {
+    let checks = 0;
+    const verified = await acquireVerifiedForeground(123, {
+      activeHandle: async () => { checks += 1; return 456; },
+      requestForeground: async () => undefined,
+      wait: async () => undefined,
+    }, 3);
+    expect(verified).toBe(false);
+    expect(checks).toBe(4);
+  });
+
+  it("requeues only rows proven to have sent zero Searches", () => {
+    const base = { maskedVin: "1FTF*********3408", status: "ERROR" as const, reason: "test", timestamp: new Date().toISOString() };
+    const result = partitionReynoldsResumeErrors([
+      { ...base, row: 2, searchTriggerCount: 0 },
+      { ...base, row: 3, searchTriggerCount: 1 },
+      { ...base, row: 4, searchTriggerCount: 2 },
+    ]);
+    expect(result.retryable.map((item) => item.row)).toEqual([2]);
+    expect(result.retained.map((item) => item.row)).toEqual([3, 4]);
   });
 });
 

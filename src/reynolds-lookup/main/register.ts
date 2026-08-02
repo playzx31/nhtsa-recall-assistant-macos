@@ -12,6 +12,7 @@ import { ReynoldsWorkbookService } from "./workbook";
 
 export interface ReynoldsLookupModule {
   runSyntheticOcrSmoke(outputPath: string): Promise<void>;
+  runSyntheticWorkflowSmoke(request: StartReynoldsJobRequest, outputPath: string): Promise<void>;
   shutdown(): Promise<void>;
 }
 interface RegisterOptions {
@@ -100,6 +101,20 @@ export async function registerReynoldsLookupModule(options: RegisterOptions): Pr
       // Keep the hidden fixture window alive until the real main window exists; otherwise
       // Electron's window-all-closed handler would end this launch-smoke process early.
       setTimeout(() => { if (!smokeWindow.isDestroyed()) smokeWindow.destroy(); }, 5_000);
+    },
+    runSyntheticWorkflowSmoke: async (request: StartReynoldsJobRequest, outputPath: string) => {
+      const { promises: fs } = await import("node:fs");
+      await engine.start(request);
+      const deadline = Date.now() + 90_000;
+      let snapshot = engine.snapshot();
+      while (snapshot.status === "running" || snapshot.status === "stopping") {
+        if (Date.now() >= deadline) throw new Error("The packaged Reynolds workflow smoke test timed out.");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        snapshot = engine.snapshot();
+      }
+      await fs.mkdir(path.dirname(outputPath), { recursive: true });
+      await fs.writeFile(outputPath, JSON.stringify({ passed: snapshot.status === "completed" && snapshot.counts.errors === 0, snapshot }, null, 2), "utf8");
+      if (snapshot.status !== "completed" || snapshot.counts.errors > 0) throw new Error(snapshot.attentionMessage ?? "The packaged Reynolds workflow smoke test did not complete.");
     },
     shutdown: () => engine.dispose(),
   };

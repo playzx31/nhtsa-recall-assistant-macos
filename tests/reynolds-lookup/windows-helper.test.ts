@@ -9,6 +9,10 @@ describe("Windows Reynolds helper", () => {
       expect(connection.supported).toBe(true);
       expect(typeof connection.connected).toBe("boolean");
       expect(connection.message.length).toBeGreaterThan(10);
+      if (connection.connected) {
+        const capture = await driver.captureClient();
+        expect(capture.byteLength).toBeGreaterThan(1_000);
+      }
     } finally {
       await driver.dispose();
     }

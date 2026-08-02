@@ -24,7 +24,8 @@ if (process.platform === "win32") {
 }
 
 const launchSmokeRequested = process.argv.some((arg) => arg.startsWith("--launch-smoke-output="));
-const singleInstance = launchSmokeRequested || app.requestSingleInstanceLock();
+const reynoldsWorkflowSmokeRequested = process.argv.some((arg) => arg.startsWith("--reynolds-workflow-smoke-input="));
+const singleInstance = launchSmokeRequested || reynoldsWorkflowSmokeRequested || app.requestSingleInstanceLock();
 if (!singleInstance) app.quit();
 
 let mainWindow: BrowserWindow | null = null;
@@ -209,6 +210,26 @@ if (singleInstance) app.whenReady().then(async () => {
   }
   mainWindow.webContents.on("did-fail-load", (_event, code, description, url) => { void smokeDiagnostic("did-fail-load", { code, description, url }); });
   mainWindow.webContents.on("render-process-gone", (_event, details) => { void smokeDiagnostic("render-process-gone", details); });
+  const reynoldsWorkflowSmokeInput = argValue("--reynolds-workflow-smoke-input");
+  const reynoldsWorkflowSmokeOutput = argValue("--reynolds-workflow-smoke-output");
+  if (reynoldsWorkflowSmokeInput && reynoldsWorkflowSmokeOutput) {
+    await new Promise<void>((resolve) => {
+      if (!mainWindow!.webContents.isLoading()) resolve();
+      else mainWindow!.webContents.once("did-finish-load", () => resolve());
+    });
+    await mainWindow.webContents.executeJavaScript("document.querySelector('[data-app-area=reynolds]')?.click()");
+    await reynoldsLookup.runSyntheticWorkflowSmoke({
+      workbookPath: reynoldsWorkflowSmokeInput,
+      sheetName: "Sheet1",
+      outputDirectory: path.dirname(reynoldsWorkflowSmokeOutput),
+      mode: "full",
+      overwriteExisting: false,
+    }, reynoldsWorkflowSmokeOutput);
+    const image = await mainWindow.webContents.capturePage();
+    await fs.writeFile(`${reynoldsWorkflowSmokeOutput}.png`, image.toPNG());
+    app.quit();
+    return;
+  }
   const smokeOutput = argValue("--launch-smoke-output");
   if (smokeOutput) {
     const captureSmokeWindow = async () => {

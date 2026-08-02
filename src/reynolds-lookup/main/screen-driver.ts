@@ -8,6 +8,31 @@ import { REYNOLDS_NATIVE_HELPER_SCRIPT } from "./native-helper-script";
 interface WindowInfo { Handle: number; Title: string; X: number; Y: number; Width: number; Height: number; Dpi: number }
 interface NativeResponse { id: string; ok: boolean; result?: unknown; error?: string }
 
+interface ForegroundVerification {
+  activeHandle(): Promise<number>;
+  requestForeground(): Promise<void>;
+  wait(milliseconds: number): Promise<void>;
+}
+
+export async function acquireVerifiedForeground(
+  expectedHandle: number,
+  verification: ForegroundVerification,
+  maximumChecks = 6,
+): Promise<boolean> {
+  if (maximumChecks < 1) return false;
+  if (String(await verification.activeHandle()) === String(expectedHandle)) return true;
+
+  // Windows can briefly leave the app itself in front after the user starts a run.
+  // Re-activate only the already-discovered Reynolds window, then verify its exact
+  // handle before permitting any mouse or keyboard input.
+  await verification.requestForeground();
+  for (let check = 0; check < maximumChecks; check += 1) {
+    await verification.wait(check === 0 ? 90 : 70);
+    if (String(await verification.activeHandle()) === String(expectedHandle)) return true;
+  }
+  return false;
+}
+
 export interface ReynoldsScreenDriver {
   testConnection(profile?: ReynoldsScreenProfile): Promise<ReynoldsConnectionStatus>;
   captureClient(profile?: ReynoldsScreenProfile): Promise<Buffer>;
@@ -76,21 +101,32 @@ export class GuardedReynoldsScreenDriver implements ReynoldsScreenDriver {
 
   async testConnection(profile?: ReynoldsScreenProfile): Promise<ReynoldsConnectionStatus> {
     if (process.platform !== "win32") return { supported: false, connected: false, message: "Reynolds Phone Lookup requires Windows and an open ERA-IGNITE session." };
-    const response = await this.helper.invoke<WindowInfo[] | WindowInfo>("windows");
-    const windows = Array.isArray(response) ? response : response ? [response] : [];
-    const candidates = windows.filter((item) => /ERA|IGNITE|REYNOLDS/i.test(item.Title));
-    const selected = profile
-      ? candidates.find((item) => item.Title === profile.windowTitle) ?? candidates.find((item) => item.Title.includes(profile.windowTitle) || profile.windowTitle.includes(item.Title))
-      : candidates[0];
+    let selected: WindowInfo | undefined;
+    for (let attempt = 0; attempt < 3 && !selected; attempt += 1) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 180));
+      const response = await this.helper.invoke<WindowInfo[] | WindowInfo>("windows");
+      const windows = Array.isArray(response) ? response : response ? [response] : [];
+      const candidates = windows.filter((item) => /ERA|IGNITE|REYNOLDS/i.test(item.Title));
+      selected = profile
+        ? candidates.find((item) => item.Title === profile.windowTitle) ?? candidates.find((item) => item.Title.includes(profile.windowTitle) || profile.windowTitle.includes(item.Title))
+        : candidates[0];
+    }
     if (!selected) return { supported: true, connected: false, message: "No open Reynolds ERA-IGNITE window was found. Log in and open Search Customers and Vehicles, then try again." };
+    if (selected.Width <= 0 || selected.Height <= 0) {
+      await this.helper.invoke("foreground", { handle: selected.Handle });
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const restored = await this.helper.invoke<WindowInfo | null>("window", { handle: selected.Handle });
+      if (!restored || restored.Width <= 0 || restored.Height <= 0) return { supported: true, connected: false, message: "The Reynolds ERA-IGNITE window is minimized and could not be restored. Open it, then reconnect." };
+      selected = restored;
+    }
     this.current = selected;
     return { supported: true, connected: true, message: "Reynolds ERA-IGNITE window found. Locating the VIN field and Phone column automatically.", windowTitle: selected.Title, clientWidth: selected.Width, clientHeight: selected.Height, dpi: selected.Dpi };
   }
 
   async captureClient(profile?: ReynoldsScreenProfile): Promise<Buffer> {
     const window = profile ? await this.resolveWindow(profile) : await this.resolveCurrentWindow();
-    await this.helper.invoke("foreground", { handle: window.Handle });
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await this.requireForeground(window);
+    await new Promise((resolve) => setTimeout(resolve, 180));
     const result = await this.helper.invoke<{ png: string }>("capture", { x: window.X, y: window.Y, width: window.Width, height: window.Height }, 20_000);
     return Buffer.from(result.png, "base64");
   }
@@ -109,6 +145,7 @@ export class GuardedReynoldsScreenDriver implements ReynoldsScreenDriver {
     const window = await this.resolveWindow(profile);
     await this.helper.invoke("foreground", { handle: window.Handle });
     await new Promise((resolve) => setTimeout(resolve, 180));
+    await this.requireForeground(window);
     this.passive = false;
   }
 
@@ -169,8 +206,12 @@ export class GuardedReynoldsScreenDriver implements ReynoldsScreenDriver {
   }
 
   private async requireForeground(window: WindowInfo): Promise<void> {
-    const active = await this.helper.invoke<{ handle: number }>("active");
-    if (String(active.handle) !== String(window.Handle)) throw new Error("Reynolds lost focus before a permitted input action. The job paused without sending input.");
+    const verified = await acquireVerifiedForeground(window.Handle, {
+      activeHandle: async () => (await this.helper.invoke<{ handle: number }>("active")).handle,
+      requestForeground: async () => { await this.helper.invoke("foreground", { handle: window.Handle }); },
+      wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+    });
+    if (!verified) throw new Error("Reynolds could not be safely brought into focus before a permitted input action. The job paused without sending input.");
   }
 }
 

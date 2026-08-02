@@ -37,6 +37,12 @@ public static class ReynoldsNative {
   [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
   [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hWnd, int command);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr processId);
+  [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint firstThreadId, uint secondThreadId, bool attach);
+  [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT point);
   [DllImport("user32.dll")] private static extern uint SendInput(uint count, INPUT[] inputs, int size);
@@ -47,6 +53,7 @@ public static class ReynoldsNative {
   private const uint MOUSEEVENTF_LEFTDOWN = 0x0002, MOUSEEVENTF_LEFTUP = 0x0004;
   private const uint KEYEVENTF_KEYUP = 0x0002, KEYEVENTF_UNICODE = 0x0004;
   private const ushort VK_CONTROL = 0x11, VK_A = 0x41, VK_F5 = 0x74;
+  private const int SW_RESTORE = 9;
 
   static ReynoldsNative() { try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { } }
 
@@ -58,7 +65,7 @@ public static class ReynoldsNative {
       GetWindowText(handle, title, title.Capacity);
       if (title.Length == 0) return true;
       WindowInfo info = Info(handle);
-      if (info != null && info.Width > 0 && info.Height > 0) values.Add(info);
+      if (info != null) values.Add(info);
       return true;
     }, IntPtr.Zero);
     return values.ToArray();
@@ -77,7 +84,21 @@ public static class ReynoldsNative {
   }
 
   public static long ActiveHandle() { return GetForegroundWindow().ToInt64(); }
-  public static bool Foreground(IntPtr handle) { return SetForegroundWindow(handle); }
+  public static bool Foreground(IntPtr handle) {
+    if (handle == IntPtr.Zero) return false;
+    if (IsIconic(handle)) ShowWindowAsync(handle, SW_RESTORE);
+    IntPtr foreground = GetForegroundWindow();
+    uint currentThread = GetCurrentThreadId();
+    uint foregroundThread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, IntPtr.Zero);
+    bool attached = foregroundThread != 0 && foregroundThread != currentThread && AttachThreadInput(currentThread, foregroundThread, true);
+    try {
+      BringWindowToTop(handle);
+      SetForegroundWindow(handle);
+      return GetForegroundWindow() == handle;
+    } finally {
+      if (attached) AttachThreadInput(currentThread, foregroundThread, false);
+    }
+  }
   public static string Capture(int x, int y, int width, int height) {
     if (width <= 0 || height <= 0 || width > 20000 || height > 20000) throw new ArgumentOutOfRangeException("capture");
     using (var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb))
