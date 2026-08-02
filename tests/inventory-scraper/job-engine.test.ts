@@ -22,7 +22,7 @@ function result(site: SubmittedWebsite, vin: string): SiteCrawlResult {
   return { dealershipName: site.hostname, vehicles: [vehicle(site, vin)], excluded: [], pagesProcessed: 2, listingsDiscovered: 1, duplicatesMerged: 0, warnings: [], method: "json-ld" };
 }
 
-const options: StartInventoryJobRequest["options"] = { includeNew: true, includeUsed: true, maximumMinutesPerSite: 10, retryFailedSites: false };
+const options: StartInventoryJobRequest["options"] = { includeNew: false, includeUsed: true, maximumMinutesPerSite: 10, retryFailedSites: false };
 
 describe("isolated inventory job engine", () => {
   it("continues to the next dealership when one site fails", async () => {
@@ -76,23 +76,28 @@ describe("isolated inventory job engine", () => {
     const journal = new InventoryJournalStore(root);
     await journal.save({
       version: 1,
-      request: { websites: sites, options },
+      request: { websites: sites, options: { ...options, includeNew: true, includeUsed: false } },
       snapshot: {
         id: "saved", status: "running", startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
         sites: [
           { id: sites[0].id, submittedUrl: sites[0].originalUrl, normalizedUrl: sites[0].normalizedUrl, dealershipName: sites[0].hostname, status: "complete", pagesProcessed: 1, listingsDiscovered: 1, validFordVins: 1, excluded: 0, duplicatesMerged: 0, retryCount: 0, warnings: [] },
           { id: sites[1].id, submittedUrl: sites[1].originalUrl, normalizedUrl: sites[1].normalizedUrl, dealershipName: sites[1].hostname, status: "processing", pagesProcessed: 0, listingsDiscovered: 0, validFordVins: 0, excluded: 0, duplicatesMerged: 0, retryCount: 0, warnings: [] },
         ],
-        vehicles: [vehicle(sites[0], "2FMPK4G93HBC32473")], excluded: [], counts: { websitesTotal: 2, websitesCompleted: 1, websitesWarning: 0, websitesFailed: 0, fordVehicles: 1, validVins: 1, duplicatesMerged: 0, excluded: 0 }, logs: [], incomplete: true, canResume: false,
+        vehicles: [vehicle(sites[0], "2FMPK4G93HBC32473"), vehicle(sites[1], "1FADP3E22EL399966")],
+        excluded: [{ vinCandidate: "BADVIN", year: "", make: "", model: "", dealershipName: sites[1].hostname, submittedUrl: sites[1].originalUrl, sourceUrl: sites[1].normalizedUrl, reason: "Stale partial result", collectedAt: new Date().toISOString() }],
+        counts: { websitesTotal: 2, websitesCompleted: 1, websitesWarning: 0, websitesFailed: 0, fordVehicles: 2, validVins: 2, duplicatesMerged: 0, excluded: 1 }, logs: [], incomplete: true, canResume: false,
       },
     });
-    const crawler: InventoryCrawlerLike = { async crawl(site) { return result(site, "2FMPK4G95HBC32474"); } };
+    let resumedOptions: StartInventoryJobRequest["options"] | undefined;
+    const crawler: InventoryCrawlerLike = { async crawl(site, receivedOptions) { resumedOptions = receivedOptions; return result(site, "2FMPK4G95HBC32474"); } };
     const engine = new InventoryJobEngine({ crawler, journal, emit: () => undefined, cancelActive: async () => undefined, delay: async () => undefined });
     await engine.initialize();
     expect(engine.snapshot().canResume).toBe(true);
     await engine.resume();
     await engine.waitForIdle();
+    expect(resumedOptions).toMatchObject({ includeNew: false, includeUsed: true });
     expect(engine.snapshot().vehicles).toHaveLength(2);
+    expect(engine.snapshot().excluded).toHaveLength(0);
     expect(engine.snapshot().sites.every((site) => site.status === "complete")).toBe(true);
   });
 

@@ -59,6 +59,17 @@ export class InventoryWorkbookExporter {
     styleSheet(inventory, [24, 22, 18, 22, 10, 18, 20, 24]);
     for (let row = 2; row <= inventory.rowCount; row += 1) inventory.getCell(row, 2).numFmt = "@";
 
+    const usedFordList = workbook.addWorksheet("Used Ford List");
+    usedFordList.addRow(["vin", "vehicle", "year", "mileage"]);
+    for (const vehicle of vehicles) usedFordList.addRow([
+      vehicle.vin,
+      safeSpreadsheetText([vehicle.make, vehicle.model, vehicle.trim].filter(Boolean).join(" ")),
+      vehicle.year,
+      safeSpreadsheetText(vehicle.mileage),
+    ]);
+    styleSheet(usedFordList, [22, 34, 10, 16]);
+    for (let row = 2; row <= usedFordList.rowCount; row += 1) usedFordList.getCell(row, 1).numFmt = "@";
+
     const details = workbook.addWorksheet("Vehicle Details");
     details.addRow(["vin", "year", "make", "model", "trim", "stock number", "condition", "mileage", "exterior color", "interior color", "price", "body style", "drivetrain", "engine", "transmission", "dealership", "submitted website", "source pages", "collected at", "method", "warnings", "conflicts", "included"]);
     for (const vehicle of snapshot.vehicles) details.addRow([

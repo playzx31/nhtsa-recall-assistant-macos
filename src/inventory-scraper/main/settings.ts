@@ -3,12 +3,12 @@ import type { InventorySettings } from "../shared/contracts";
 import { readRecoverableJson, writeRecoverableJson } from "./atomic-json";
 
 export const DEFAULT_INVENTORY_SETTINGS: InventorySettings = {
-  includeNew: true,
+  includeNew: false,
   includeUsed: true,
   maximumMinutesPerSite: 10,
   retryFailedSites: true,
   outputDirectory: "",
-  outputFileName: "ford-dealer-inventory.xlsx",
+  outputFileName: "used-ford-inventory.xlsx",
 };
 
 export class InventorySettingsStore {
@@ -18,11 +18,12 @@ export class InventorySettingsStore {
 
   async load(): Promise<InventorySettings> {
     const parsed = await readRecoverableJson<Partial<InventorySettings>>(this.filePath);
-    return { ...DEFAULT_INVENTORY_SETTINGS, ...(parsed ?? {}) };
+    return { ...DEFAULT_INVENTORY_SETTINGS, ...(parsed ?? {}), includeNew: false, includeUsed: true };
   }
 
   async save(settings: InventorySettings): Promise<InventorySettings> {
-    await writeRecoverableJson(this.filePath, settings);
-    return settings;
+    const usedFordOnly = { ...settings, includeNew: false, includeUsed: true };
+    await writeRecoverableJson(this.filePath, usedFordOnly);
+    return usedFordOnly;
   }
 }

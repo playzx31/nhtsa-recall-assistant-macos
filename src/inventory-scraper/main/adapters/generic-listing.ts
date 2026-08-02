@@ -13,15 +13,21 @@ function attribute(card: PageCardSnapshot, names: string[]): string {
   return "";
 }
 
+const NEXT_FIELD = "VIN|Stock(?: Number| #)?|Trim|Mileage|Exterior(?: Color)?|Interior(?: Color)?|Price|Drivetrain|Engine|Transmission|Body(?: Style)?|Retail Price|Your Price";
+
 function textField(text: string, label: string): string {
-  const match = text.match(new RegExp(`\\b${label}\\s*[:#-]?\\s*([^|\\n,;]+)`, "i"));
+  const match = text.match(new RegExp(`\\b${label}\\s*[:#-]?\\s*(.+?)(?=\\s+\\b(?:${NEXT_FIELD})\\b|$)`, "i"));
   return match?.[1]?.trim() ?? "";
 }
 
 function titleParts(card: PageCardSnapshot): { year: string; make: string; model: string } {
   const title = attribute(card, ["data-title", "data-vehicle-name"]) || card.text;
-  const match = title.match(/\b((?:19|20)\d{2})\s+(Ford)\s+([A-Za-z0-9][A-Za-z0-9 -]{0,50}?)(?=\s+(?:VIN|Stock|New|Used|Price|Mileage|Exterior|Interior)\b|[|,;\n]|$)/i);
+  const match = title.match(/\b((?:19|20)\d{2})\s+(Ford)\s+([A-Za-z0-9][A-Za-z0-9 -]{0,60}?)(?=\s+(?:VIN|Stock|New|Used|Price|Mileage|Exterior|Interior|Front Wheel Drive|Rear Wheel Drive|All Wheel Drive|AWD|4WD|FWD|RWD|Your Price)\b|[|,;\n]|$)/i);
   return { year: match?.[1] ?? "", make: match?.[2] ?? "", model: match?.[3]?.trim() ?? "" };
+}
+
+function mileageField(text: string): string {
+  return text.match(/\bMileage\s*[:#-]?\s*([\d,]+(?:\.\d+)?\s*(?:miles?|mi)?)/i)?.[1]?.trim() ?? "";
 }
 
 function cardCandidate(card: PageCardSnapshot, context: AdapterContext): VehicleCandidate | null {
@@ -36,7 +42,7 @@ function cardCandidate(card: PageCardSnapshot, context: AdapterContext): Vehicle
     trim: attribute(card, ["data-trim", "trim"]) || textField(card.text, "Trim"),
     stockNumber: attribute(card, ["data-stock-number", "data-stock", "stock"]) || textField(card.text, "Stock(?: Number| #)?"),
     condition: attribute(card, ["data-condition", "data-new-used", "condition"]) || (/\bpre-owned|\bused\b/i.test(card.text) ? "used" : /\bnew\b/i.test(card.text) ? "new" : ""),
-    mileage: attribute(card, ["data-mileage", "mileage"]) || textField(card.text, "Mileage"),
+    mileage: attribute(card, ["data-mileage", "mileage"]) || mileageField(card.text),
     exteriorColor: attribute(card, ["data-exterior-color", "exteriorcolor"]) || textField(card.text, "Exterior(?: Color)?"),
     interiorColor: attribute(card, ["data-interior-color", "interiorcolor"]) || textField(card.text, "Interior(?: Color)?"),
     price: attribute(card, ["data-price", "price"]) || card.text.match(/\$[\d,.]+/)?.[0] || "",

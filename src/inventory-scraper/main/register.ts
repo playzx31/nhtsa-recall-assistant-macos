@@ -25,7 +25,7 @@ export async function registerInventoryScraperModule(options: RegisterOptions): 
   const root = path.join(options.userDataPath, "inventory-scraper");
   const settingsStore = new InventorySettingsStore(path.join(root, "settings"));
   const journal = new InventoryJournalStore(path.join(root, "jobs"));
-  const browser = new InventoryBrowserSession();
+  const browser = new InventoryBrowserSession(path.join(root, "browser-state.json"));
   const crawler = new DealershipCrawler(browser);
   const exporter = new InventoryWorkbookExporter();
   const importer = new InventoryUrlImportService();
@@ -74,7 +74,7 @@ export async function registerInventoryScraperModule(options: RegisterOptions): 
     if (revalidated.rejected.length || revalidated.accepted.length !== request.websites.length) {
       throw new Error("One or more dealership addresses changed after validation. Validate the website list again.");
     }
-    return engine.start({ ...request, websites: revalidated.accepted });
+    return engine.start({ ...request, websites: revalidated.accepted, options: { ...request.options, includeNew: false, includeUsed: true } });
   });
   ipcMain.handle("inventory:resume", async () => engine.resume());
   ipcMain.handle("inventory:cancel", async () => engine.cancel());

@@ -87,7 +87,10 @@ export class InventoryJobEngine {
   async initialize(): Promise<void> {
     const journal = await this.options.journal.load();
     if (!journal) return;
-    this.request = journal.request;
+    this.request = {
+      ...journal.request,
+      options: { ...journal.request.options, includeNew: false, includeUsed: true },
+    };
     this.value = journal.snapshot;
     if (["running", "cancelling"].includes(this.value.status)) {
       this.value.status = "idle";
@@ -120,6 +123,7 @@ export class InventoryJobEngine {
   async resume(): Promise<InventoryJobSnapshot> {
     if (this.processing) throw new Error("The inventory scrape is already running.");
     if (!this.request || !this.value.canResume) throw new Error("No interrupted inventory scrape is available to resume.");
+    this.resetUnfinishedSitesForResume();
     this.value.status = "running";
     this.value.canResume = false;
     this.value.sites = this.value.sites.map((site) => site.status === "cancelled" ? { ...site, status: "waiting", error: undefined } : site);
@@ -272,6 +276,34 @@ export class InventoryJobEngine {
       method: result.method,
       error: undefined,
       completedAt: new Date().toISOString(),
+    });
+    this.recount();
+  }
+
+  private resetUnfinishedSitesForResume(): void {
+    if (!this.request) return;
+    const unfinishedIds = new Set(this.value.sites.filter((site) => ["waiting", "cancelled"].includes(site.status)).map((site) => site.id));
+    const unfinishedUrls = new Set(this.request.websites.filter((site) => unfinishedIds.has(site.id)).map((site) => site.originalUrl));
+    this.value.vehicles = this.value.vehicles.filter((vehicle) => !unfinishedUrls.has(vehicle.submittedUrl));
+    this.value.excluded = this.value.excluded.filter((vehicle) => !unfinishedUrls.has(vehicle.submittedUrl));
+    this.value.sites = this.value.sites.map((site) => {
+      if (!unfinishedIds.has(site.id)) return site;
+      const submitted = this.request!.websites.find((item) => item.id === site.id);
+      return {
+        ...site,
+        status: "waiting",
+        pagesProcessed: 0,
+        reportedInventoryCount: undefined,
+        listingsDiscovered: 0,
+        validFordVins: 0,
+        excluded: 0,
+        duplicatesMerged: 0,
+        retryCount: 0,
+        warnings: [...(submitted?.warnings ?? [])],
+        error: undefined,
+        startedAt: undefined,
+        completedAt: undefined,
+      };
     });
     this.recount();
   }

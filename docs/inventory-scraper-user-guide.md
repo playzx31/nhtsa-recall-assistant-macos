@@ -2,7 +2,7 @@
 
 ## What it does
 
-Inventory Scraper collects public Ford vehicle listings from dealership websites and prepares an Excel workbook for the app's existing Recall Tester. It keeps the scraper job, settings, browser work, and recovery journal separate from recall jobs.
+Inventory Scraper collects public **used Ford** vehicle listings from dealership websites and prepares an Excel workbook for the app's existing Recall Tester. It keeps the scraper job, settings, browser work, and recovery journal separate from recall jobs.
 
 Website designs vary and some sites block automated browsing. The scraper makes a bounded, visible, sequential attempt and reports incomplete sites honestly. It does not bypass CAPTCHA, log in, or evade a site's protections.
 
@@ -11,10 +11,12 @@ Website designs vary and some sites block automated browsing. The scraper makes 
 1. Open **NHTSA Recall Assistant** and select **Inventory Scraper** at the top.
 2. Paste one dealership website per line. You can also select **Import list** and choose a `.txt`, `.csv`, or `.xlsx` file containing website addresses.
 3. Select **Validate websites**. Correct any rejected address. Exact duplicates are removed; repeated addresses from one domain are shown as warnings.
-4. Choose whether to include new inventory, used inventory, or both. Keep the 10-minute per-site default unless a large dealership needs more time.
-5. Choose an output folder, then select **Start inventory scrape**.
+4. Keep the 10-minute per-site default unless a large dealership needs more time. The scope is fixed to used Ford vehicles.
+5. Choose an output folder, then select **Start used Ford scrape**.
 
-The app processes one dealership at a time and keeps a single visible Chrome process for the batch. Each dealership is isolated in its own browser context and closed when that site finishes.
+The app processes one dealership at a time and keeps a single visible Chrome process for the batch. It tries the submitted page first, prioritizes a filtered used-Ford inventory route when starting from a homepage, closes ordinary marketing/cookie overlays conditionally, and stops discovery as soon as the correct inventory branch is found. Each dealership remains isolated in its own browser context.
+
+The dedicated scraper browser state remembers ordinary public-site cookie choices between runs. CAPTCHA and human-verification pages are never dismissed or bypassed; those sites pause as blocked/manual review.
 
 ## Status meanings
 
@@ -46,6 +48,7 @@ The Review stage lets you search, sort, and filter vehicles. Select **Remove** w
 
 The exported workbook also contains:
 
+- **Used Ford List** for the requested VIN, vehicle name, year, and mileage list.
 - **Vehicle Details** for listing details and sources.
 - **Needs Review** for excluded or invalid records.
 - **Scrape Report** for dealership-level status, counts, warnings, and timestamps.
@@ -54,6 +57,6 @@ VIN cells are stored as text, duplicate VINs are merged, and website text is neu
 
 ## Local data and troubleshooting
 
-Scraper settings and the active recovery journal live under the operating system's application-data directory inside an `inventory-scraper` folder. The dedicated recall-browser profiles remain separate. Scraper diagnostics never include browser cookies or credentials.
+Scraper settings, the active recovery journal, and the dedicated public-site browser state live under the operating system's application-data directory inside an `inventory-scraper` folder. The recall and Reynolds data remain separate. Scraper diagnostics never include browser cookies or credentials.
 
 If a dealership is unsupported, keep the exported diagnostic report and report the submitted website, the visible site behavior, and the time of the attempt. Do not include authentication cookies or private dealer credentials.

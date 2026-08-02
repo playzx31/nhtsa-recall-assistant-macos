@@ -1,6 +1,8 @@
+import { promises as fs } from "node:fs";
 import { chromium, type Browser, type BrowserContext, type Page, type Response } from "playwright-core";
-import { assertPublicWebsiteUrl } from "../shared/url-policy";
+import { assertPublicWebsiteUrl, sameDealershipHost } from "../shared/url-policy";
 import { assertSandboxedChromeConfiguration, dedicatedChromeArguments, findInstalledChrome } from "../../main/services/browser";
+import { installPopupGuards } from "./overlays";
 
 const MAX_JSON_RESPONSES = 100;
 const MAX_JSON_BYTES = 5_000_000;
@@ -22,7 +24,9 @@ export class InventoryBrowserSession {
   private activeContext: BrowserContext | null = null;
   private readonly validatedHosts = new Map<string, boolean>();
 
-  async openSite(): Promise<InventoryBrowserPage> {
+  constructor(private readonly storageStatePath?: string) {}
+
+  async openSite(rootUrl: string): Promise<InventoryBrowserPage> {
     if (!this.browser?.isConnected()) {
       const executablePath = await findInstalledChrome();
       const args = dedicatedChromeArguments();
@@ -35,7 +39,8 @@ export class InventoryBrowserSession {
         args,
       });
     }
-    const context = await this.browser.newContext({ acceptDownloads: false, ignoreHTTPSErrors: false, viewport: null });
+    const storageState = this.storageStatePath && await fs.access(this.storageStatePath).then(() => this.storageStatePath).catch(() => undefined);
+    const context = await this.browser.newContext({ acceptDownloads: false, ignoreHTTPSErrors: false, viewport: null, storageState });
     this.activeContext = context;
     context.setDefaultNavigationTimeout(45_000);
     context.setDefaultTimeout(15_000);
@@ -46,6 +51,9 @@ export class InventoryBrowserSession {
       let parsed: URL;
       try { parsed = new URL(request.url()); } catch { return route.abort("blockedbyclient"); }
       if (!new Set(["http:", "https:"]).has(parsed.protocol)) return route.abort("blockedbyclient");
+      if (resourceType === "document" && request.frame().parentFrame() && !sameDealershipHost(parsed.toString(), rootUrl)) {
+        return route.abort("blockedbyclient");
+      }
       if (["document", "xhr", "fetch"].includes(resourceType)) {
         const cached = this.validatedHosts.get(parsed.hostname);
         if (cached === false) return route.abort("blockedbyclient");
@@ -62,6 +70,10 @@ export class InventoryBrowserSession {
       return route.continue();
     });
     const page = await context.newPage();
+    installPopupGuards(page);
+    context.on("page", (openedPage) => {
+      if (openedPage !== page) void openedPage.close().catch(() => undefined);
+    });
     const publicJson: unknown[] = [];
     page.on("response", (response) => {
       void this.captureJson(response, publicJson);
@@ -85,13 +97,14 @@ export class InventoryBrowserSession {
 
   async closeSite(context: BrowserContext): Promise<void> {
     if (this.activeContext === context) this.activeContext = null;
+    if (this.storageStatePath) await context.storageState({ path: this.storageStatePath }).catch(() => undefined);
     await context.close().catch(() => undefined);
   }
 
   async cancelActive(): Promise<void> {
     const context = this.activeContext;
     this.activeContext = null;
-    if (context) await context.close().catch(() => undefined);
+    if (context) await this.closeSite(context);
   }
 
   async disconnect(): Promise<void> {

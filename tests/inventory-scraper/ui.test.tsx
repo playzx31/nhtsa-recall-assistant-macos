@@ -12,7 +12,7 @@ const recallState: AppInitialState = {
   snapshot: { status: "idle", workflowState: "Pending", updatedAt: new Date().toISOString(), counts: { total: 0, processed: 0, clear: 0, openRecall: 0, advanceNotice: 0, customerSatisfaction: 0, errors: 0, remaining: 0 }, logs: [], canResumeInterrupted: false },
 };
 const inventoryState: InventoryInitialState = {
-  settings: { includeNew: true, includeUsed: true, maximumMinutesPerSite: 10, retryFailedSites: true, outputDirectory: "", outputFileName: "ford-dealer-inventory.xlsx" },
+  settings: { includeNew: false, includeUsed: true, maximumMinutesPerSite: 10, retryFailedSites: true, outputDirectory: "", outputFileName: "used-ford-inventory.xlsx" },
   snapshot: { status: "idle", updatedAt: new Date().toISOString(), sites: [], vehicles: [], excluded: [], counts: { websitesTotal: 0, websitesCompleted: 0, websitesWarning: 0, websitesFailed: 0, fordVehicles: 0, validVins: 0, duplicatesMerged: 0, excluded: 0 }, logs: [], incomplete: false, canResume: false },
 };
 const reynoldsState: ReynoldsInitialState = {

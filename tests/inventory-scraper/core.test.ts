@@ -3,6 +3,7 @@ import { assertPublicWebsiteUrl, diagnosticUrl, isPrivateOrUnsafeIp, normalizeDe
 import { deduplicateVehicles, mergeDuplicateVehicles, normalizedFordMake, safeSpreadsheetText, validateVehicleCandidate } from "../../src/inventory-scraper/shared/vehicle";
 import type { InventoryVehicle, VehicleCandidate } from "../../src/inventory-scraper/shared/contracts";
 import { parseSimpleCsv } from "../../src/inventory-scraper/main/url-import";
+import { guessedUsedFordInventoryUrls } from "../../src/inventory-scraper/main/crawler";
 
 const base: VehicleCandidate = {
   vin: "2FMPK4G93HBC32473",
@@ -15,6 +16,9 @@ const base: VehicleCandidate = {
 };
 
 describe("inventory website policy", () => {
+  it("prioritizes a filtered used-Ford route when starting from a dealership homepage", () => {
+    expect(guessedUsedFordInventoryUrls("https://dealer.example/")[0]).toBe("https://dealer.example/inventory/used/ford");
+  });
   it("parses simple quoted CSV website lists without executing cell content", () => {
     expect(parseSimpleCsv('name,url\r\n"Dealer, North",https://north.example/inventory\r\n')).toEqual([["name", "url"], ["Dealer, North", "https://north.example/inventory"]]);
   });

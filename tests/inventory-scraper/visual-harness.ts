@@ -4,12 +4,12 @@ import type { InventoryInitialState, InventoryRendererApi } from "../../src/inve
 const timestamp = "2026-07-31T19:00:00.000Z";
 const initial: InventoryInitialState = {
   settings: {
-    includeNew: true,
+    includeNew: false,
     includeUsed: true,
     maximumMinutesPerSite: 10,
     retryFailedSites: true,
     outputDirectory: "C:\\Dealer Reports",
-    outputFileName: "ford-dealer-inventory.xlsx",
+    outputFileName: "used-ford-inventory.xlsx",
   },
   snapshot: {
     id: "visual-fixture",
@@ -65,7 +65,7 @@ window.inventoryScraper = {
   cancel: async () => initial.snapshot,
   retrySite: async () => initial.snapshot,
   setVehicleIncluded: async () => initial.snapshot,
-  exportWorkbook: async () => ({ outputPath: "C:\\Dealer Reports\\ford-dealer-inventory.xlsx", reportPath: "C:\\Dealer Reports\\ford-dealer-inventory-scrape-report.json", vehiclesExported: 2, dealerships: 2, incomplete: true }),
+  exportWorkbook: async () => ({ outputPath: "C:\\Dealer Reports\\used-ford-inventory.xlsx", reportPath: "C:\\Dealer Reports\\used-ford-inventory-scrape-report.json", vehiclesExported: 2, dealerships: 2, incomplete: true }),
   openOutput: async () => ({ ok: true }),
   onSnapshot: () => () => undefined,
 } satisfies InventoryRendererApi;

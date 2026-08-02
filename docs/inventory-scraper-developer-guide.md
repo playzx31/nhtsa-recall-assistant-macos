@@ -19,8 +19,8 @@ Both application areas stay mounted while switching tabs so unrelated UI state i
 1. Renderer input is schema-validated in the Electron main process.
 2. URL normalization rejects non-HTTP protocols, credentials, local names, private/link-local/multicast IPs, and DNS resolutions to private networks.
 3. `InventoryJobEngine` processes submitted sites sequentially and persists a versioned, scraper-only journal after every site.
-4. `DealershipCrawler` reuses one Chrome process but creates a new isolated browser context for each dealership.
-5. Discovery checks the submitted page, a bounded sitemap, recognized inventory links, pagination, load-more/infinite-scroll growth, and vehicle detail pages.
+4. `DealershipCrawler` reuses one Chrome process, creates an isolated browser context for each dealership, and reuses a scraper-only storage-state file for ordinary public cookie choices.
+5. Discovery prioritizes filtered used-Ford routes, clears exploratory links when the correct inventory branch is found, bounds homepage discovery, and then follows only legitimate pagination or needed detail pages.
 6. `InventoryAdapterRegistry` runs structured-data and generic-listing adapters over bounded page snapshots and captured public JSON responses.
 7. Vehicle candidates pass through the unchanged recall VIN validator plus Ford make, year, model, placeholder, sanitization, and deduplication checks.
 8. The review UI controls the `included` flag. Export writes a temporary XLSX, re-imports it through `WorkbookService`, and atomically renames it only after compatibility validation.
@@ -44,12 +44,15 @@ The first exported worksheet must remain `Inventory` with this exact order:
 
 Recall result columns are intentionally blank. VINs and stock numbers are text. Do not insert columns ahead of or inside this contract without updating and validating the Recall Tester importer first.
 
+The separate `Used Ford List` worksheet presents `vin`, `vehicle`, `year`, and `mileage` without changing the Recall Tester contract.
+
 ## Security boundaries
 
 - Remote pages never load inside the privileged Electron renderer.
 - Renderer IPC is narrow and validated with Zod.
 - No renderer API exposes arbitrary paths, shell commands, or filesystem access.
 - Navigations and public JSON/XHR capture are bounded. Images, media, and fonts are blocked to reduce resource use.
+- Third-party popup pages and nonessential cross-site frames are closed or blocked. Ordinary DOM marketing/cookie overlays are dismissed through visible controls; human-verification content is never dismissed.
 - The crawler does not authenticate, solve CAPTCHA, spoof identity/location, or bypass access controls.
 - Local, private, link-local, multicast, `file:` and credential-bearing addresses are rejected before navigation; requests are checked again at the browser routing boundary.
 - HTML and JSON stay in bounded plain snapshots. Prototype-sensitive keys are skipped during structured traversal.

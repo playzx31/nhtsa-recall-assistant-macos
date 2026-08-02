@@ -39,6 +39,11 @@ describe("Recall Tester-compatible inventory export", () => {
     expect(inspection.sheets[0]).toMatchObject({ name: "Inventory", validVins: 1, invalidVins: 0, fordReady: true });
     expect(await recallReader.records(result.outputPath, "Inventory")).toEqual([{ row: 2, vin: "2FMPK4G93HBC32473", rawVin: "2FMPK4G93HBC32473" }]);
     expect(workbook.getWorksheet("Vehicle Details")).toBeDefined();
+    const usedFordList = workbook.getWorksheet("Used Ford List")!;
+    expect(usedFordList.getRow(1).values).toEqual([undefined, "vin", "vehicle", "year", "mileage"]);
+    expect(usedFordList.getCell("A2").value).toBe("2FMPK4G93HBC32473");
+    expect(usedFordList.getCell("B2").value).toBe("Ford Edge SEL");
+    expect(usedFordList.getCell("D2").value).toBe("");
     expect(workbook.getWorksheet("Needs Review")).toBeDefined();
     expect(workbook.getWorksheet("Scrape Report")).toBeDefined();
     expect(JSON.parse(await fs.readFile(result.reportPath, "utf8"))).toMatchObject({ incomplete: false, exportedVins: ["2FMPK4G93HBC32473"] });

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { InventoryAdapterRegistry } from "../../src/inventory-scraper/main/adapters/registry";
 import type { PageSnapshot } from "../../src/inventory-scraper/main/adapters/types";
 import { collectInventoryPageSnapshot } from "../../src/inventory-scraper/main/page-snapshot";
-import { dealershipNameFromSnapshot, discoverDetailLinks, discoverPaginationLinks, hasLoadMoreControl, pageFailureKind, reportedInventoryCount } from "../../src/inventory-scraper/main/discovery";
+import { dealershipNameFromSnapshot, discoverDetailLinks, discoverInventoryLinks, discoverPaginationLinks, hasLoadMoreControl, isUsedFordInventoryPage, isUsedFordScopeUrl, pageFailureKind, reportedInventoryCount } from "../../src/inventory-scraper/main/discovery";
 import { DynamicExpansionGuard, PaginationGuard } from "../../src/inventory-scraper/main/pagination";
 import { validateVehicleCandidate } from "../../src/inventory-scraper/shared/vehicle";
 
@@ -37,6 +37,24 @@ describe("inventory extraction adapters", () => {
     expect(ford).toMatchObject({ vin: "1FTFX1EF7HKE23408", year: 2017, model: "F-150", stockNumber: "A100" });
     expect(discoverDetailLinks(snapshot, snapshot.url)).toContain("https://dealer.example/inventory/used/2017-ford-f-150-a100");
     expect(hasLoadMoreControl(snapshot)).toBe(true);
+  });
+
+  it("lifts repeated VIN widgets to complete used-Ford cards without duplicating listings", async () => {
+    const snapshot = await fixture("used-ford-srp.html", "https://dealer.example/inventory/used/ford?paymenttype=cash");
+    const context = { submittedUrl: snapshot.url, sourceUrl: snapshot.url, dealershipName: dealershipNameFromSnapshot(snapshot), collectedAt: "2026-08-02T00:00:00.000Z" };
+    const candidates = new InventoryAdapterRegistry().extract(snapshot, context).flatMap((result) => result.candidates);
+    const vehicles = candidates.map(validateVehicleCandidate).flatMap((result) => result.vehicle ? [result.vehicle] : []);
+    expect(snapshot.cards).toHaveLength(2);
+    expect(vehicles).toHaveLength(2);
+    expect(vehicles.map((vehicle) => ({ vin: vehicle.vin, model: vehicle.model, mileage: vehicle.mileage, condition: vehicle.condition }))).toEqual([
+      { vin: "2FMPK4G93HBC32473", model: "Edge SEL", mileage: "68,210 Miles", condition: "used" },
+      { vin: "1FTFW1E54PKG14776", model: "F-150 Lariat", mileage: "21,450 Miles", condition: "used" },
+    ]);
+    expect(reportedInventoryCount(snapshot)).toBe(2);
+    expect(isUsedFordInventoryPage(snapshot)).toBe(true);
+    expect(isUsedFordScopeUrl(snapshot.url)).toBe(true);
+    expect(discoverDetailLinks(snapshot, snapshot.url)).toHaveLength(2);
+    expect(discoverInventoryLinks(snapshot, snapshot.url)).toEqual(["https://dealer.example/inventory/used/ford"]);
   });
 
   it("extracts JavaScript application state and bounded public JSON responses", async () => {

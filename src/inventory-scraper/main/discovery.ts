@@ -1,8 +1,10 @@
 import { sameDealershipHost } from "../shared/url-policy";
 import type { PageSnapshot } from "./adapters/types";
 
-const INVENTORY_PATTERN = /(?:inventory|vehicles?|cars?|shop|search|new|used|pre[- ]?owned)/i;
-const DETAIL_PATTERN = /(?:vehicle[-_/ ]?detail|vehicle[-_/ ]?details|\/vdp\/|\/auto\/|\/inventory\/[^/?#]+\/[^/?#]+)/i;
+const INVENTORY_PATTERN = /(?:inventory|vehicles?|cars?|shop|search|used|pre[- ]?owned)/i;
+const DETAIL_PATTERN = /(?:vehicle[-_/ ]?detail|vehicle[-_/ ]?details|\/viewdetails\/|\/vdp\/|\/auto\/|\/inventory\/(?:used|new)\/(?:19|20)\d{2}-ford-[^/?#]+)/i;
+const USED_PATTERN = /(?:\bused\b|pre[- ]?owned|certified)/i;
+const FORD_PATTERN = /\bford\b/i;
 const BLOCKED_PATTERN = /(?:access denied|forbidden|automated requests|unusual traffic|verify you are human|captcha|temporarily blocked|security check)/i;
 const FAILURE_PATTERN = /(?:something went wrong|technical difficulties|temporarily unavailable|troubleshooting|service unavailable)/i;
 
@@ -14,7 +16,13 @@ export function dealershipNameFromSnapshot(snapshot: PageSnapshot): string {
 }
 
 export function discoverInventoryLinks(snapshot: PageSnapshot, rootUrl: string): string[] {
-  return unique(snapshot.anchors.filter((anchor) => sameDealershipHost(anchor.href, rootUrl) && INVENTORY_PATTERN.test(`${anchor.text} ${anchor.href}`)).map((anchor) => anchor.href)).slice(0, 500);
+  const ranked = snapshot.anchors.flatMap((anchor) => {
+    const evidence = `${anchor.text} ${anchor.href}`;
+    if (!sameDealershipHost(anchor.href, rootUrl) || DETAIL_PATTERN.test(anchor.href) || !INVENTORY_PATTERN.test(evidence) || /\bnew\b/i.test(evidence) && !USED_PATTERN.test(evidence)) return [];
+    const score = (USED_PATTERN.test(evidence) ? 8 : 0) + (FORD_PATTERN.test(evidence) ? 6 : 0) + (/inventory/i.test(evidence) ? 3 : 0);
+    return [{ href: anchor.href, score }];
+  });
+  return unique(ranked.sort((a, b) => b.score - a.score).map((item) => item.href)).slice(0, 12);
 }
 
 export function discoverDetailLinks(snapshot: PageSnapshot, rootUrl: string): string[] {
@@ -35,6 +43,7 @@ export function discoverPaginationLinks(snapshot: PageSnapshot, rootUrl: string)
 
 export function reportedInventoryCount(snapshot: PageSnapshot): number | undefined {
   const patterns = [
+    /\bresults?\s*:\s*([\d,]+)\s+vehicles?\b/i,
     /\b([\d,]+)\s+(?:Ford\s+)?vehicles?\s+(?:found|available|in inventory|results?)\b/i,
     /\bshowing\s+\d+\s*[-–]\s*\d+\s+of\s+([\d,]+)\b/i,
     /\b([\d,]+)\s+results?\b/i,
@@ -44,6 +53,28 @@ export function reportedInventoryCount(snapshot: PageSnapshot): number | undefin
     if (match) return Number(match[1].replace(/,/g, ""));
   }
   return undefined;
+}
+
+export function isVehicleDetailUrl(url: string): boolean {
+  return DETAIL_PATTERN.test(url);
+}
+
+export function isUsedFordInventoryPage(snapshot: PageSnapshot, url = snapshot.url): boolean {
+  const headingEvidence = `${snapshot.title} ${snapshot.bodyText.slice(0, 4_000)}`;
+  const urlEvidence = new URL(url).pathname + new URL(url).search;
+  const inventoryUrl = /(?:inventory|used[-_/ ]?(?:vehicles?|cars?)|pre[-_/ ]?owned|searchinventory)/i.test(urlEvidence);
+  const visibleResults = reportedInventoryCount(snapshot) !== undefined || snapshot.cards.some((card) => /\b(?:19|20)\d{2}\s+Ford\b/i.test(card.text));
+  return (inventoryUrl && visibleResults) || /\bused\s+ford\s+inventory\b/i.test(headingEvidence);
+}
+
+export function isUsedFordScopeUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    const evidence = `${parsed.pathname} ${parsed.search}`;
+    return !/\bnew\b/i.test(evidence) && USED_PATTERN.test(evidence) && FORD_PATTERN.test(evidence);
+  } catch {
+    return false;
+  }
 }
 
 export function pageFailureKind(snapshot: PageSnapshot): "blocked" | "temporary" | null {

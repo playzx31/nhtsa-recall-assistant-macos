@@ -8,7 +8,7 @@ import { WebsiteInput } from "./WebsiteInput";
 import "./inventory-scraper.css";
 
 const EMPTY: InventoryJobSnapshot = { status: "idle", updatedAt: new Date().toISOString(), sites: [], vehicles: [], excluded: [], counts: { websitesTotal: 0, websitesCompleted: 0, websitesWarning: 0, websitesFailed: 0, fordVehicles: 0, validVins: 0, duplicatesMerged: 0, excluded: 0 }, logs: [], incomplete: false, canResume: false };
-const DEFAULT_SETTINGS: InventorySettings = { includeNew: true, includeUsed: true, maximumMinutesPerSite: 10, retryFailedSites: true, outputDirectory: "", outputFileName: "ford-dealer-inventory.xlsx" };
+const DEFAULT_SETTINGS: InventorySettings = { includeNew: false, includeUsed: true, maximumMinutesPerSite: 10, retryFailedSites: true, outputDirectory: "", outputFileName: "used-ford-inventory.xlsx" };
 
 export function InventoryScraperView() {
   const [raw, setRaw] = useState("");
@@ -72,7 +72,7 @@ export function InventoryScraperView() {
       const checked = await window.inventoryScraper.validateWebsites(raw.split(/\r?\n/));
       setValidation(checked);
       if (!checked.accepted.length || checked.rejected.length) throw new Error("Correct the rejected website addresses before starting.");
-      setSnapshot(await window.inventoryScraper.start({ websites: checked.accepted, options: { includeNew: settings.includeNew, includeUsed: settings.includeUsed, maximumMinutesPerSite: settings.maximumMinutesPerSite, retryFailedSites: settings.retryFailedSites } }));
+      setSnapshot(await window.inventoryScraper.start({ websites: checked.accepted, options: { includeNew: false, includeUsed: true, maximumMinutesPerSite: settings.maximumMinutesPerSite, retryFailedSites: settings.retryFailedSites } }));
     });
   }
 
@@ -84,13 +84,12 @@ export function InventoryScraperView() {
       <div className="section-heading"><div><span className="eyebrow">2 · Configure</span><h2>Safe collection settings</h2></div><CircleGauge size={18} /></div>
       <div className="inventory-panel-body">
         <div className="inventory-option-grid">
-          <label><input type="checkbox" checked={settings.includeNew} disabled={running} onChange={(event) => void persist({ ...settings, includeNew: event.target.checked })} /><span><strong>New inventory</strong><small>Include publicly listed new Ford vehicles</small></span></label>
-          <label><input type="checkbox" checked={settings.includeUsed} disabled={running} onChange={(event) => void persist({ ...settings, includeUsed: event.target.checked })} /><span><strong>Used inventory</strong><small>Include publicly listed used Ford vehicles</small></span></label>
+          <div className="inventory-fixed-scope"><ShieldCheck size={17} /><span><strong>Used Ford only</strong><small>The scraper goes directly to used inventory and excludes every non-Ford or new vehicle.</small></span></div>
           <label><input type="checkbox" checked={settings.retryFailedSites} disabled={running} onChange={(event) => void persist({ ...settings, retryFailedSites: event.target.checked })} /><span><strong>One safe retry</strong><small>Retry temporary site failures once after a cooldown</small></span></label>
           <label className="inventory-time-limit"><span><strong>Time per website</strong><small>Maximum processing time</small></span><select value={settings.maximumMinutesPerSite} disabled={running} onChange={(event) => void persist({ ...settings, maximumMinutesPerSite: Number(event.target.value) })}>{[5,10,15,20,30].map((minutes) => <option key={minutes} value={minutes}>{minutes} minutes</option>)}</select></label>
         </div>
         <button className="inventory-output-picker" disabled={running || busy} onClick={() => void chooseOutput()}><FolderOpen size={16} /><span><small>Output folder</small><strong>{settings.outputDirectory || "Choose where scraper workbooks will be saved"}</strong></span></button>
-        <div className="inventory-config-footer"><span><ShieldCheck size={14} /> One website at a time · no CAPTCHA bypass · incomplete sites are labeled</span><button className="button primary large" disabled={running || busy || !validation?.accepted.length || Boolean(validation?.rejected.length) || (!settings.includeNew && !settings.includeUsed)} onClick={() => void start()}><Play size={16} /> Start inventory scrape</button></div>
+        <div className="inventory-config-footer"><span><ShieldCheck size={14} /> Used Ford only · one website at a time · popups closed safely · incomplete sites are labeled</span><button className="button primary large" disabled={running || busy || !validation?.accepted.length || Boolean(validation?.rejected.length)} onClick={() => void start()}><Play size={16} /> Start used Ford scrape</button></div>
       </div>
     </section>
     <ScrapeProgress snapshot={snapshot} busy={busy} onCancel={() => void perform(async () => setSnapshot(await window.inventoryScraper.cancel()))} onResume={() => void perform(async () => setSnapshot(await window.inventoryScraper.resume()))} onRetry={(siteId) => void perform(async () => setSnapshot(await window.inventoryScraper.retrySite(siteId)))} />
