@@ -30,18 +30,20 @@ export function collectInventoryPageSnapshot(publicJson: unknown[] = []): PageSn
     text: text(anchor.textContent, 500),
     rel: text(anchor.getAttribute("rel"), 100),
   })).filter((anchor) => Boolean(anchor.href));
-  const cardRootSelector = [
+  const cardContainerSelector = [
     "[itemtype*='Vehicle']", ".vehicle-card", ".inventory-listing", ".vehicle-listing",
-    ".srp-vehicle-box", ".clean-design-srp-card", "a[href*='/viewdetails/']",
-    "a[href*='/vehicle-details/']", "a[href*='/vdp/']", "article",
+    ".srp-vehicle-box", ".clean-design-srp-card", ".inventory-panel.vehicle",
+    ".inventory-item", ".vehicle-item", "[class*='inventory-result']", "[class*='vehicle-result']", "article",
   ].join(",");
+  const detailLinkSelector = "a[href*='/viewdetails/'],a[href*='/vehicle-details/'],a[href*='/vdp/']";
+  const cardRootSelector = `${cardContainerSelector},${detailLinkSelector}`;
   const cardSelectors = [cardRootSelector, "[data-vin]", "[data-vehicle-vin]", "[data-stock-number]"];
   const cards: PageSnapshot["cards"] = [];
   const seenCards = new Set<Element>();
   for (const matched of Array.from(document.querySelectorAll(cardSelectors.join(","))).slice(0, 5_000)) {
     // VIN attributes often live on an icon, image, or finance widget. Lift those
     // nodes to the complete listing card before extracting fields.
-    const element = matched.matches(cardRootSelector) ? matched : matched.closest(cardRootSelector) ?? matched;
+    const element = matched.matches(cardContainerSelector) ? matched : matched.closest(cardContainerSelector) ?? matched;
     if (seenCards.has(element)) continue;
     seenCards.add(element);
     const attributes: Record<string, string> = {};
@@ -53,6 +55,15 @@ export function collectInventoryPageSnapshot(publicJson: unknown[] = []): PageSn
       const owner = element.querySelector(`[${name}]`);
       const value = text(owner?.getAttribute(name), 2_000);
       if (value) attributes[name] = value;
+    }
+    if (!attributes["data-vin"] && !attributes["data-vehicle-vin"]) {
+      const vinText = text(element.querySelector(".vin,[class~='vin'],[itemprop='vehicleIdentificationNumber']")?.textContent, 200);
+      const vin = vinText.match(/[A-HJ-NPR-Z0-9]{17}/i)?.[0];
+      if (vin) attributes["data-vin"] = vin;
+    }
+    if (!attributes["data-stock-number"] && !attributes["data-stock"]) {
+      const stock = text(element.querySelector(".stocknumber,[class~='stock-number'],[itemprop='sku']")?.textContent, 200);
+      if (stock) attributes["data-stock-number"] = stock;
     }
     const heading = Array.from(element.querySelectorAll("h1,h2,h3,h4,[class*='vehicle-title'],[class*='vehicle-name'],img[alt]"))
       .map((candidate) => candidate instanceof HTMLImageElement ? candidate.alt : candidate.textContent ?? "")

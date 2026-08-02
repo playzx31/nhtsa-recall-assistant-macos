@@ -123,6 +123,10 @@ function strongerMethod(current: InventoryMethod | undefined, incoming: Inventor
   return !current || METHOD_STRENGTH[incoming] > METHOD_STRENGTH[current] ? incoming : current;
 }
 
+function completeVehicleVinCount(vehicles: InventoryVehicle[]): number {
+  return new Set(vehicles.filter((vehicle) => vehicle.vin && vehicle.year && vehicle.model && vehicle.mileage).map((vehicle) => vehicle.vin)).size;
+}
+
 async function expandDynamicInventory(page: Page, signal: AbortSignal): Promise<void> {
   const guard = new DynamicExpansionGuard(20, 2);
   while (guard.canContinue()) {
@@ -276,7 +280,8 @@ export class DealershipCrawler {
         for (const detail of discoverDetailLinks(snapshot, site.normalizedUrl)) {
           if (/ford/i.test(detail) || candidateVins.has(vinFromUrl(detail))) detailUrls.add(detail);
         }
-        if (guard.recordGrowth(before, after)) {
+        const reportedListingComplete = reportedCount !== undefined && completeVehicleVinCount(vehicles) >= reportedCount;
+        if (guard.recordGrowth(before, after) && !reportedListingComplete) {
           enqueue(discoverPaginationLinks(snapshot, site.normalizedUrl).filter((link) => !isVehicleDetailUrl(link)));
         }
         update({
@@ -290,7 +295,8 @@ export class DealershipCrawler {
         });
       }
 
-      for (const detailUrl of [...detailUrls].slice(0, 1_000)) {
+      const listingAlreadyComplete = reportedCount !== undefined && completeVehicleVinCount(vehicles) >= reportedCount;
+      for (const detailUrl of listingAlreadyComplete ? [] : [...detailUrls].slice(0, 1_000)) {
         throwIfCancelled(signal);
         if (Date.now() > deadline || !guard.canVisit(detailUrl)) break;
         const linkedVin = vinFromUrl(detailUrl);

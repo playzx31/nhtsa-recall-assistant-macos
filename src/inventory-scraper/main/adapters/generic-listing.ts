@@ -27,29 +27,41 @@ function titleParts(card: PageCardSnapshot): { year: string; make: string; model
 }
 
 function mileageField(text: string): string {
-  return text.match(/\bMileage\s*[:#-]?\s*([\d,]+(?:\.\d+)?\s*(?:miles?|mi)?)/i)?.[1]?.trim() ?? "";
+  return text.match(/\bMileage\s*[:#-]?\s*([\d,]+(?:\.\d+)?\s*(?:miles?|mi)?)/i)?.[1]?.trim()
+    ?? text.match(/\b([\d,]+(?:\.\d+)?)\s*(miles?|mi)\b/i)?.slice(1, 3).join(" ").trim()
+    ?? "";
+}
+
+function mileageValue(card: PageCardSnapshot): string {
+  const raw = attribute(card, ["data-mileage", "mileage", "data-displaymileage"]);
+  if (!raw) return mileageField(card.text);
+  const digits = raw.replace(/,/g, "").trim();
+  return /^\d+$/.test(digits) ? `${Number(digits).toLocaleString("en-US")} miles` : raw;
 }
 
 function cardCandidate(card: PageCardSnapshot, context: AdapterContext): VehicleCandidate | null {
   const vin = attribute(card, ["data-vin", "data-vehicle-vin", "vin"]) || card.text.match(VIN_PATTERN)?.[0] || "";
   if (!vin) return null;
   const title = titleParts(card);
+  const mileage = mileageValue(card);
+  const explicitCondition = attribute(card, ["data-condition", "data-new-used", "condition"])
+    || (/\bpre-owned|\bused\b/i.test(card.text) ? "used" : /\bcondition\s*[:#-]?\s*new\b/i.test(card.text) ? "new" : "");
   return {
     vin,
-    year: attribute(card, ["data-year", "data-model-year", "year"]) || title.year,
-    make: attribute(card, ["data-make", "make"]) || title.make,
-    model: attribute(card, ["data-model", "model"]) || title.model,
-    trim: attribute(card, ["data-trim", "trim"]) || textField(card.text, "Trim"),
+    year: attribute(card, ["data-year", "data-model-year", "year", "data-displayyear"]) || title.year,
+    make: attribute(card, ["data-make", "make", "data-displaymake"]) || title.make,
+    model: attribute(card, ["data-model", "model", "data-displaymodel"]) || title.model,
+    trim: attribute(card, ["data-trim", "trim", "data-displaytrim"]) || textField(card.text, "Trim"),
     stockNumber: attribute(card, ["data-stock-number", "data-stock", "stock"]) || textField(card.text, "Stock(?: Number| #)?"),
-    condition: attribute(card, ["data-condition", "data-new-used", "condition"]) || (/\bpre-owned|\bused\b/i.test(card.text) ? "used" : /\bnew\b/i.test(card.text) ? "new" : ""),
-    mileage: attribute(card, ["data-mileage", "mileage"]) || mileageField(card.text),
-    exteriorColor: attribute(card, ["data-exterior-color", "exteriorcolor"]) || textField(card.text, "Exterior(?: Color)?"),
-    interiorColor: attribute(card, ["data-interior-color", "interiorcolor"]) || textField(card.text, "Interior(?: Color)?"),
+    condition: explicitCondition || (/\d/.test(mileage) ? "used" : ""),
+    mileage,
+    exteriorColor: attribute(card, ["data-exterior-color", "exteriorcolor", "data-displayextcolor"]) || textField(card.text, "Exterior(?: Color)?"),
+    interiorColor: attribute(card, ["data-interior-color", "interiorcolor", "data-displayintcolor"]) || textField(card.text, "Interior(?: Color)?"),
     price: attribute(card, ["data-price", "price"]) || card.text.match(/\$[\d,.]+/)?.[0] || "",
     bodyStyle: attribute(card, ["data-body-style", "bodystyle"]),
-    drivetrain: attribute(card, ["data-drivetrain", "drivetrain"]),
-    engine: attribute(card, ["data-engine", "engine"]),
-    transmission: attribute(card, ["data-transmission", "transmission"]),
+    drivetrain: attribute(card, ["data-drivetrain", "drivetrain", "data-displaydrivetrain"]),
+    engine: attribute(card, ["data-engine", "engine", "data-displayengine"]),
+    transmission: attribute(card, ["data-transmission", "transmission", "data-displaytransmission"]),
     dealershipName: context.dealershipName,
     submittedUrl: context.submittedUrl,
     sourceUrl: card.href || context.sourceUrl,

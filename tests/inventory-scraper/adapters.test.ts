@@ -57,6 +57,21 @@ describe("inventory extraction adapters", () => {
     expect(discoverInventoryLinks(snapshot, snapshot.url)).toEqual(["https://dealer.example/inventory/used/ford"]);
   });
 
+  it("joins sibling VIN and mileage fields inside Lakeside inventory panels", async () => {
+    const snapshot = await fixture("lakeside-inventory.html", "https://www.lakesideautoinc.com/view-inventory/ford?make=Ford");
+    const context = { submittedUrl: snapshot.url, sourceUrl: snapshot.url, dealershipName: dealershipNameFromSnapshot(snapshot), collectedAt: "2026-08-02T00:00:00.000Z" };
+    const candidates = new InventoryAdapterRegistry().extract(snapshot, context).flatMap((result) => result.candidates);
+    expect(snapshot.cards).toHaveLength(3);
+    expect(candidates).toMatchObject([
+      { vin: "3FADP4CJ7BM127441", year: "2011", make: "Ford", model: "Fiesta", trim: "SEL", mileage: "106,069 miles", condition: "used" },
+      { vin: "NM0LS7E78F1179586", year: "2015", make: "Ford", model: "Transit Connect", trim: "XL", mileage: "209,036 miles", condition: "used" },
+      { vin: "1FADP3K2XGL261910", year: "2016", make: "Ford", model: "Focus", trim: "SE", mileage: "83,383 miles", condition: "used" },
+    ]);
+    expect(candidates.map(validateVehicleCandidate).filter((result) => result.vehicle)).toHaveLength(3);
+    expect(reportedInventoryCount(snapshot)).toBe(5);
+    expect(isUsedFordScopeUrl(snapshot.url)).toBe(true);
+  });
+
   it("extracts JavaScript application state and bounded public JSON responses", async () => {
     const snapshot = await fixture("inline-json-inventory.html");
     snapshot.publicJson.push({ results: [{ vin: "2FMPK4G95HBC32474", year: 2017, make: "Ford", model: "Edge", stockNumber: "API-7" }] });

@@ -71,7 +71,9 @@ export function isUsedFordScopeUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
     const evidence = `${parsed.pathname} ${parsed.search}`;
-    return !/\bnew\b/i.test(evidence) && USED_PATTERN.test(evidence) && FORD_PATTERN.test(evidence);
+    const explicitFordFilter = parsed.searchParams.get("make")?.toLowerCase() === "ford"
+      || /\/view-inventory\/ford(?:\/|$)/i.test(parsed.pathname);
+    return !/\bnew\b/i.test(evidence) && FORD_PATTERN.test(evidence) && (USED_PATTERN.test(evidence) || explicitFordFilter);
   } catch {
     return false;
   }
