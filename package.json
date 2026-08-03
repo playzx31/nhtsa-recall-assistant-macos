@@ -19,8 +19,8 @@
     "package:mac:arm64": "npm run build:mac-helper && electron-forge package --platform=darwin --arch=arm64",
     "package:mac:x64": "npm run build:mac-helper && electron-forge package --platform=darwin --arch=x64",
     "make": "npm run build:mac-helper && electron-forge make --platform=darwin",
-    "dist:mac:arm64": "electron-builder --mac dmg zip --arm64 --prepackaged \"out/NHTSA Recall Assistant for Mac-darwin-arm64\"",
-    "dist:mac:x64": "electron-builder --mac dmg zip --x64 --prepackaged \"out/NHTSA Recall Assistant for Mac-darwin-x64\""
+    "dist:mac:arm64": "electron-builder --mac dmg zip --arm64 --publish never --prepackaged \"out/NHTSA Recall Assistant for Mac-darwin-arm64\"",
+    "dist:mac:x64": "electron-builder --mac dmg zip --x64 --publish never --prepackaged \"out/NHTSA Recall Assistant for Mac-darwin-x64\""
   },
   "dependencies": {
     "@tesseract.js-data/eng": "1.0.0",
