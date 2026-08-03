@@ -1,6 +1,5 @@
 import type { ForgeConfig } from "@electron-forge/shared-types";
 import path from "node:path";
-import { MakerSquirrel } from "@electron-forge/maker-squirrel";
 import { MakerZIP } from "@electron-forge/maker-zip";
 import { AutoUnpackNativesPlugin } from "@electron-forge/plugin-auto-unpack-natives";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
@@ -10,7 +9,14 @@ import { FuseV1Options, FuseVersion } from "@electron/fuses";
 const config: ForgeConfig = {
   packagerConfig: {
     asar: { unpack: "**/node_modules/**" },
+    appBundleId: "com.local.nhtsa-recall-assistant.macos",
+    appCategoryType: "public.app-category.business",
     icon: path.resolve("assets/app-icon"),
+    extraResource: [path.resolve("assets/macos-helper")],
+    extendInfo: {
+      NSAccessibilityUsageDescription: "NHTSA Recall Assistant uses Accessibility only to enter authorized VIN searches in the Reynolds window you opened.",
+      NSScreenCaptureUsageDescription: "NHTSA Recall Assistant reads the visible Reynolds VIN and Phone areas locally so it can verify each protected lookup.",
+    },
     download: { cacheRoot: ".electron-cache" },
     electronZipDir: process.env.ELECTRON_ZIP_DIR || undefined,
     ignore: (filePath) => {
@@ -25,23 +31,12 @@ const config: ForgeConfig = {
       if (normalized.startsWith("/node_modules/")) return !runtimeModules.some((name) => normalized === `/node_modules/${name}` || normalized.startsWith(`/node_modules/${name}/`));
       return true;
     },
-    executableName: "NHTSA Recall Assistant",
-    name: "NHTSA Recall Assistant",
-    win32metadata: {
-      CompanyName: "NHTSA Recall Assistant",
-      FileDescription: "NHTSA Recall Assistant",
-      ProductName: "NHTSA Recall Assistant",
-      OriginalFilename: "NHTSA Recall Assistant.exe",
-    },
+    executableName: "NHTSA Recall Assistant for Mac",
+    name: "NHTSA Recall Assistant for Mac",
   },
   rebuildConfig: { cachePath: ".electron-rebuild-cache" },
   makers: [
-    new MakerSquirrel({
-      name: "nhtsa_recall_assistant",
-      setupExe: "NHTSA-Recall-Assistant-Setup.exe",
-      noMsi: true,
-    }),
-    new MakerZIP({}, ["win32"]),
+    new MakerZIP({}, ["darwin"]),
   ],
   plugins: [
     new AutoUnpackNativesPlugin({}),

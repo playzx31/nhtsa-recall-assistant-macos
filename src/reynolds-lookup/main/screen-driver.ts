@@ -1,14 +1,23 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { ReynoldsConnectionStatus, ReynoldsRect, ReynoldsScreenProfile } from "../shared/contracts";
 import { ReynoldsActionBudget } from "../shared/state-machine";
 import type { ReynoldsAutomationElement } from "./auto-discovery";
-import { REYNOLDS_NATIVE_HELPER_SCRIPT } from "./native-helper-script";
 
-interface WindowInfo { Handle: number; Title: string; X: number; Y: number; Width: number; Height: number; Dpi: number }
+interface WindowInfo {
+  Handle: number;
+  Title: string;
+  Owner: string;
+  X: number;
+  Y: number;
+  Width: number;
+  Height: number;
+  Dpi: number;
+}
+
+interface MacPermissions { accessibility: boolean; screenRecording: boolean }
 interface NativeResponse { id: string; ok: boolean; result?: unknown; error?: string }
 
 interface ForegroundVerification {
@@ -20,17 +29,17 @@ interface ForegroundVerification {
 export async function acquireVerifiedForeground(
   expectedHandle: number,
   verification: ForegroundVerification,
-  maximumChecks = 6,
+  maximumChecks = 8,
 ): Promise<boolean> {
   if (maximumChecks < 1) return false;
   if (String(await verification.activeHandle()) === String(expectedHandle)) return true;
 
-  // Windows can briefly leave the app itself in front after the user starts a run.
-  // Re-activate only the already-discovered Reynolds window, then verify its exact
-  // handle before permitting any mouse or keyboard input.
+  // macOS can return focus to the Electron window after the user starts a run.
+  // Raise only the already-discovered Reynolds window and verify the exact CGWindow
+  // identifier before the guarded driver is allowed to send mouse or keyboard input.
   await verification.requestForeground();
   for (let check = 0; check < maximumChecks; check += 1) {
-    await verification.wait(check === 0 ? 90 : 70);
+    await verification.wait(check === 0 ? 140 : 90);
     if (String(await verification.activeHandle()) === String(expectedHandle)) return true;
   }
   return false;
@@ -49,37 +58,52 @@ export interface ReynoldsScreenDriver {
   dispose(): Promise<void>;
 }
 
-class PowerShellNativeHelper {
+export function macHelperPath(
+  packaged: boolean,
+  resourcesPath: string,
+  applicationPath: string,
+): string {
+  return packaged
+    ? path.join(resourcesPath, "macos-helper", "NHTSA Recall Assistant Screen Helper")
+    : path.resolve(applicationPath, "assets", "macos-helper", "NHTSA Recall Assistant Screen Helper");
+}
+
+class MacNativeHelper {
   private child?: ChildProcessWithoutNullStreams;
   private lines?: Interface;
   private nextId = 0;
-  private helperDirectory?: string;
   private readonly pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout }>();
+
+  constructor(private readonly executablePath: string) {}
 
   private start(): void {
     if (this.child && !this.child.killed) return;
-    this.helperDirectory = mkdtempSync(path.join(tmpdir(), "nhtsa-reynolds-helper-"));
-    const helperPath = path.join(this.helperDirectory, "screen-helper.ps1");
-    writeFileSync(helperPath, REYNOLDS_NATIVE_HELPER_SCRIPT, { encoding: "utf8", flag: "wx" });
-    this.child = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helperPath], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    if (process.platform !== "darwin") throw new Error("The macOS Reynolds screen helper can only run on macOS.");
+    const helperPath = this.executablePath;
+    if (!existsSync(helperPath)) throw new Error("The macOS screen helper is missing. Reinstall NHTSA Recall Assistant for Mac.");
+    this.child = spawn(helperPath, [], { stdio: ["pipe", "pipe", "pipe"] });
     this.lines = createInterface({ input: this.child.stdout });
     this.lines.on("line", (line) => {
       let reply: NativeResponse;
       try { reply = JSON.parse(line) as NativeResponse; } catch { return; }
       const waiting = this.pending.get(reply.id);
       if (!waiting) return;
-      this.pending.delete(reply.id); clearTimeout(waiting.timer);
+      this.pending.delete(reply.id);
+      clearTimeout(waiting.timer);
       if (reply.ok) waiting.resolve(reply.result);
-      else waiting.reject(new Error(reply.error || "The Windows screen helper reported an error."));
+      else waiting.reject(new Error(reply.error || "The macOS screen helper reported an error."));
     });
     const fail = (reason: string) => {
-      for (const waiting of this.pending.values()) { clearTimeout(waiting.timer); waiting.reject(new Error(reason)); }
+      for (const waiting of this.pending.values()) {
+        clearTimeout(waiting.timer);
+        waiting.reject(new Error(reason));
+      }
       this.pending.clear();
     };
-    this.child.once("error", (error) => fail(`The Windows screen helper could not start: ${error.message}`));
+    this.child.once("error", (error) => fail(`The macOS screen helper could not start: ${error.message}`));
     this.child.once("exit", (code) => {
-      if (code !== 0) fail(`The Windows screen helper stopped unexpectedly (${code ?? "unknown"}).`);
-      this.cleanupHelperDirectory();
+      if (code !== 0) fail(`The macOS screen helper stopped unexpectedly (${code ?? "unknown"}).`);
+      this.child = undefined;
     });
   }
 
@@ -87,10 +111,17 @@ class PowerShellNativeHelper {
     this.start();
     const id = `native-${++this.nextId}`;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`The Windows screen helper timed out while running ${command}.`)); }, timeoutMs);
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`The macOS screen helper timed out while running ${command}.`));
+      }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
       this.child!.stdin.write(`${JSON.stringify({ id, command, ...details })}\n`, (error) => {
-        if (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }
+        if (error) {
+          clearTimeout(timer);
+          this.pending.delete(id);
+          reject(error);
+        }
       });
     });
   }
@@ -101,59 +132,72 @@ class PowerShellNativeHelper {
     this.lines?.close();
     this.child.kill();
     this.child = undefined;
-    this.cleanupHelperDirectory();
-  }
-
-  private cleanupHelperDirectory(): void {
-    if (!this.helperDirectory) return;
-    rmSync(this.helperDirectory, { recursive: true, force: true });
-    this.helperDirectory = undefined;
   }
 }
 
-export class GuardedReynoldsScreenDriver implements ReynoldsScreenDriver {
-  private readonly helper = new PowerShellNativeHelper();
+export class GuardedMacReynoldsScreenDriver implements ReynoldsScreenDriver {
+  private readonly helper: MacNativeHelper;
   private current?: WindowInfo;
   private passive = false;
 
+  constructor(helperPath = macHelperPath(false, process.resourcesPath, process.cwd())) {
+    this.helper = new MacNativeHelper(helperPath);
+  }
+
   async testConnection(profile?: ReynoldsScreenProfile): Promise<ReynoldsConnectionStatus> {
-    if (process.platform !== "win32") return { supported: false, connected: false, message: "Reynolds Phone Lookup requires Windows and an open ERA-IGNITE session." };
+    if (process.platform !== "darwin") return { supported: false, connected: false, message: "This edition of Reynolds Phone Lookup requires macOS." };
+    const permissions = await this.helper.invoke<MacPermissions>("permissions", { prompt: true });
+    if (!permissions.accessibility || !permissions.screenRecording) {
+      const missing = [!permissions.accessibility && "Accessibility", !permissions.screenRecording && "Screen Recording"].filter(Boolean).join(" and ");
+      return {
+        supported: true,
+        connected: false,
+        message: `macOS ${missing} permission is required. Open System Settings > Privacy & Security, allow NHTSA Recall Assistant, then quit and reopen the app.`,
+      };
+    }
+
     let selected: WindowInfo | undefined;
     for (let attempt = 0; attempt < 3 && !selected; attempt += 1) {
-      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 180));
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 220));
       const response = await this.helper.invoke<WindowInfo[] | WindowInfo>("windows");
       const windows = Array.isArray(response) ? response : response ? [response] : [];
-      const candidates = windows.filter((item) => /ERA|IGNITE|REYNOLDS/i.test(item.Title));
+      const candidates = windows.filter((item) => /ERA|IGNITE|REYNOLDS/i.test(`${item.Title} ${item.Owner}`));
       selected = profile
-        ? candidates.find((item) => item.Title === profile.windowTitle) ?? candidates.find((item) => item.Title.includes(profile.windowTitle) || profile.windowTitle.includes(item.Title))
+        ? candidates.find((item) => item.Title === profile.windowTitle)
+          ?? candidates.find((item) => item.Title.includes(profile.windowTitle) || profile.windowTitle.includes(item.Title))
         : candidates[0];
     }
     if (!selected) return { supported: true, connected: false, message: "No open Reynolds ERA-IGNITE window was found. Log in and open Search Customers and Vehicles, then try again." };
-    if (selected.Width <= 0 || selected.Height <= 0) {
-      await this.helper.invoke("foreground", { handle: selected.Handle });
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      const restored = await this.helper.invoke<WindowInfo | null>("window", { handle: selected.Handle });
-      if (!restored || restored.Width <= 0 || restored.Height <= 0) return { supported: true, connected: false, message: "The Reynolds ERA-IGNITE window is minimized and could not be restored. Open it, then reconnect." };
-      selected = restored;
-    }
+    if (selected.Width <= 0 || selected.Height <= 0) return { supported: true, connected: false, message: "The Reynolds ERA-IGNITE window is minimized. Restore it and reconnect." };
     this.current = selected;
-    return { supported: true, connected: true, message: "Reynolds ERA-IGNITE window found. Locating the VIN field and Phone column automatically.", windowTitle: selected.Title, clientWidth: selected.Width, clientHeight: selected.Height, dpi: selected.Dpi };
+    return {
+      supported: true,
+      connected: true,
+      message: "Reynolds ERA-IGNITE window found. Locating the VIN field and Phone column automatically.",
+      windowTitle: selected.Title,
+      clientWidth: selected.Width,
+      clientHeight: selected.Height,
+      dpi: selected.Dpi,
+    };
   }
 
   async captureClient(profile?: ReynoldsScreenProfile): Promise<Buffer> {
     const window = profile ? await this.resolveWindow(profile) : await this.resolveCurrentWindow();
     await this.requireForeground(window);
-    await new Promise((resolve) => setTimeout(resolve, 180));
-    const result = await this.helper.invoke<{ png: string }>("capture", { x: window.X, y: window.Y, width: window.Width, height: window.Height }, 20_000);
-    return Buffer.from(result.png, "base64");
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    return this.captureAbsolute(window.X, window.Y, window.Width, window.Height);
   }
 
   async automationElements(profile?: ReynoldsScreenProfile): Promise<ReynoldsAutomationElement[]> {
     const window = profile ? await this.resolveWindow(profile) : await this.resolveCurrentWindow();
-    const response = await this.helper.invoke<Array<{ name?: string; automationId?: string; controlType?: string; className?: string; enabled?: boolean; keyboardFocusable?: boolean; x: number; y: number; width: number; height: number }>>("automation", { handle: window.Handle }, 20_000);
+    const response = await this.helper.invoke<Array<{ name?: string; automationId?: string; controlType?: string; className?: string; enabled?: boolean; keyboardFocusable?: boolean; x: number; y: number; width: number; height: number }>>("automation", { handle: window.Handle }, 25_000);
     return (Array.isArray(response) ? response : []).map((element) => ({
-      name: element.name ?? "", automationId: element.automationId ?? "", controlType: element.controlType ?? "", className: element.className ?? "",
-      enabled: Boolean(element.enabled), keyboardFocusable: Boolean(element.keyboardFocusable),
+      name: element.name ?? "",
+      automationId: element.automationId ?? "",
+      controlType: element.controlType ?? "",
+      className: element.className ?? "",
+      enabled: Boolean(element.enabled),
+      keyboardFocusable: Boolean(element.keyboardFocusable),
       rect: { x: element.x - window.X, y: element.y - window.Y, width: element.width, height: element.height },
     })).filter((element) => element.rect.x >= 0 && element.rect.y >= 0 && element.rect.width > 0 && element.rect.height > 0 && element.rect.x + element.rect.width <= window.Width && element.rect.y + element.rect.height <= window.Height);
   }
@@ -161,7 +205,7 @@ export class GuardedReynoldsScreenDriver implements ReynoldsScreenDriver {
   async beginTransaction(profile: ReynoldsScreenProfile): Promise<void> {
     const window = await this.resolveWindow(profile);
     await this.helper.invoke("foreground", { handle: window.Handle });
-    await new Promise((resolve) => setTimeout(resolve, 180));
+    await new Promise((resolve) => setTimeout(resolve, 240));
     await this.requireForeground(window);
     this.passive = false;
   }
@@ -169,8 +213,7 @@ export class GuardedReynoldsScreenDriver implements ReynoldsScreenDriver {
   async capture(profile: ReynoldsScreenProfile, region: ReynoldsRect): Promise<Buffer> {
     const window = await this.resolveWindow(profile);
     this.assertRegion(region, window);
-    const result = await this.helper.invoke<{ png: string }>("capture", { x: window.X + region.x, y: window.Y + region.y, width: region.width, height: region.height }, 20_000);
-    return Buffer.from(result.png, "base64");
+    return this.captureAbsolute(window.X + region.x, window.Y + region.y, region.width, region.height);
   }
 
   async replaceVin(profile: ReynoldsScreenProfile, vin: string, budget: ReynoldsActionBudget): Promise<void> {
@@ -178,17 +221,18 @@ export class GuardedReynoldsScreenDriver implements ReynoldsScreenDriver {
     const window = await this.resolveWindow(profile);
     this.assertRegion(profile.vinInputRegion, window);
     await this.requireForeground(window);
-    budget.assertClickTarget("vin"); budget.recordInput("focus-vin");
+    budget.assertClickTarget("vin");
+    budget.recordInput("focus-vin");
     if (profile.vinClickPoint.x < profile.vinInputRegion.x || profile.vinClickPoint.x > profile.vinInputRegion.x + profile.vinInputRegion.width || profile.vinClickPoint.y < profile.vinInputRegion.y || profile.vinClickPoint.y > profile.vinInputRegion.y + profile.vinInputRegion.height) throw new Error("The automatically located VIN focus point is outside the verified VIN field region.");
-    const x = window.X + Math.round(profile.vinClickPoint.x);
-    const y = window.Y + Math.round(profile.vinClickPoint.y);
-    await this.helper.invoke("click", { x, y });
+    await this.helper.invoke("click", { x: window.X + Math.round(profile.vinClickPoint.x), y: window.Y + Math.round(profile.vinClickPoint.y) });
     await this.requireForeground(window);
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    budget.recordInput("select-vin");
+    await this.helper.invoke("selectAll");
     await new Promise((resolve) => setTimeout(resolve, 120));
-    budget.recordInput("select-vin"); await this.helper.invoke("selectAll");
-    await new Promise((resolve) => setTimeout(resolve, 90));
-    budget.recordInput("type-vin"); await this.helper.invoke("typeText", { text: vin });
-    await new Promise((resolve) => setTimeout(resolve, 220));
+    budget.recordInput("type-vin");
+    await this.helper.invoke("typeText", { text: vin });
+    await new Promise((resolve) => setTimeout(resolve, 280));
   }
 
   async readVinValue(profile: ReynoldsScreenProfile): Promise<string | undefined> {
@@ -215,6 +259,13 @@ export class GuardedReynoldsScreenDriver implements ReynoldsScreenDriver {
   finishPassiveTransaction(): void { this.passive = false; }
   dispose(): Promise<void> { return this.helper.dispose(); }
 
+  private async captureAbsolute(x: number, y: number, width: number, height: number): Promise<Buffer> {
+    const result = await this.helper.invoke<{ png: string }>("capture", {
+      x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height),
+    }, 25_000);
+    return Buffer.from(result.png, "base64");
+  }
+
   private async resolveCurrentWindow(): Promise<WindowInfo> {
     if (!this.current) {
       const connection = await this.testConnection();
@@ -234,7 +285,7 @@ export class GuardedReynoldsScreenDriver implements ReynoldsScreenDriver {
   }
 
   private assertRegion(region: ReynoldsRect, window: WindowInfo): void {
-    if (region.x < 0 || region.y < 0 || region.width <= 0 || region.height <= 0 || region.x + region.width > window.Width || region.y + region.height > window.Height) throw new Error("An automatically detected Reynolds region is outside the current client window.");
+    if (region.x < 0 || region.y < 0 || region.width <= 0 || region.height <= 0 || region.x + region.width > window.Width || region.y + region.height > window.Height) throw new Error("An automatically detected Reynolds region is outside the current Reynolds window.");
   }
 
   private async requireForeground(window: WindowInfo): Promise<void> {
@@ -248,8 +299,8 @@ export class GuardedReynoldsScreenDriver implements ReynoldsScreenDriver {
 }
 
 export class UnsupportedReynoldsScreenDriver implements ReynoldsScreenDriver {
-  private error(): never { throw new Error("Reynolds Phone Lookup requires Windows and an open ERA-IGNITE session."); }
-  async testConnection(): Promise<ReynoldsConnectionStatus> { return { supported: false, connected: false, message: "Reynolds Phone Lookup requires Windows." }; }
+  private error(): never { throw new Error("This edition of Reynolds Phone Lookup requires macOS and an open ERA-IGNITE session."); }
+  async testConnection(): Promise<ReynoldsConnectionStatus> { return { supported: false, connected: false, message: "This edition of Reynolds Phone Lookup requires macOS." }; }
   captureClient(): Promise<Buffer> { return Promise.reject(this.error()); }
   automationElements(): Promise<ReynoldsAutomationElement[]> { return Promise.reject(this.error()); }
   beginTransaction(): Promise<void> { return Promise.reject(this.error()); }

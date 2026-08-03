@@ -1,0 +1,99 @@
+name: macOS build, smoke test, and release
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - "agent/macos-*"
+    tags:
+      - "v*-mac.*"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:mac-helper
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run package:mac:${{ matrix.arch }}
+      - name: Verify packaged helper and cold-launch all three areas
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_ROOT="out/NHTSA Recall Assistant for Mac-darwin-${{ matrix.arch }}/NHTSA Recall Assistant for Mac.app"
+          APP_EXECUTABLE="$APP_ROOT/Contents/MacOS/NHTSA Recall Assistant for Mac"
+          HELPER="$APP_ROOT/Contents/Resources/macos-helper/NHTSA Recall Assistant Screen Helper"
+          test -x "$HELPER"
+          file "$HELPER" | grep -q "Mach-O universal binary"
+          for area in recall inventory reynolds; do
+            smoke="$RUNNER_TEMP/${area}-${{ matrix.arch }}.png"
+            args=("--launch-smoke-output=$smoke")
+            if [[ "$area" != "recall" ]]; then args+=("--launch-smoke-area=$area"); fi
+            "$APP_EXECUTABLE" "${args[@]}" &
+            app_pid=$!
+            passed=false
+            for attempt in {1..60}; do
+              if [[ -s "$smoke" && -s "$smoke.json" ]]; then
+                passed=true
+                break
+              fi
+              sleep 1
+            done
+            if [[ "$passed" != "true" ]]; then
+              kill "$app_pid" 2>/dev/null || true
+              exit 1
+            fi
+            wait "$app_pid" || true
+          done
+      - run: npm run dist:mac:${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NHTSA-Recall-Assistant-for-Mac-${{ matrix.arch }}
+          path: |
+            builder-out/*.dmg
+            builder-out/*.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: NHTSA-Recall-Assistant-for-Mac-*
+          path: release-assets
+          merge-multiple: true
+      - name: Publish unsigned macOS installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "NHTSA Recall Assistant for Mac ${GITHUB_REF_NAME}" \
+            --notes "Separate macOS edition with Recall Tester, Inventory Scraper, and guarded Reynolds Phone Lookup. Download the DMG matching your Mac: arm64 for Apple silicon or x64 for Intel. This local build is unsigned; use Control-click > Open on first launch and grant the requested Accessibility and Screen Recording permissions for Reynolds automation."

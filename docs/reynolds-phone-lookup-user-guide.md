@@ -1,73 +1,54 @@
-# Reynolds Phone Lookup user guide
+# Reynolds Phone Lookup for Mac
 
-Reynolds Phone Lookup is an isolated Windows-only area inside NHTSA Recall Assistant. It reads VINs from a protected `.xlsx` copy, performs one authorized VIN search at a time on Reynolds **Search Customers and Vehicles**, passively reads only beneath the **Phone** column, and writes a validated phone number into the same row's `PHONE NUMBER` cell.
+Reynolds Phone Lookup is an isolated macOS area inside NHTSA Recall Assistant for Mac. It reads VINs from a protected `.xlsx` copy, performs one authorized VIN search at a time on Reynolds **Search Customers and Vehicles**, passively reads only beneath the **Phone** column, and writes a validated phone number into the same row's `PHONE NUMBER` cell.
 
-It never logs in for you, opens a customer, clicks a result row, copies customer details, or sends screenshots to an outside service.
+It never logs in for you, opens a customer, clicks a result row, copies customer details, or sends screenshots outside the Mac.
 
-## Install and open
+## Install and grant permissions
 
-1. Double-click `NHTSA-Recall-Assistant-Setup-1.3.3-x64.exe`.
-2. If Windows SmartScreen appears for the unsigned local build, choose **More info**, verify the filename, and choose **Run anyway** only if the file came from the trusted project handoff.
-3. Finish the installer. Use the Desktop or Start Menu shortcut.
-4. Confirm the version badge shows `v1.3.3` and choose **Reynolds Phone Lookup**.
+1. Open the downloaded DMG and drag the application to **Applications**.
+2. Control-click **NHTSA Recall Assistant for Mac**, choose **Open**, and confirm the first launch.
+3. Choose **Reynolds Phone Lookup**, then **Connect Now Automatically**.
+4. Approve macOS **Accessibility** and **Screen Recording** access. If System Settings opens, enable the application or its named screen helper under **Privacy & Security**.
+5. Quit and reopen the application after changing either permission.
 
-No terminal, Node, Python, OCR installation, or development tools are required.
+No Terminal, Node, Python, OCR installation, or development tools are required.
 
 ## Prepare Reynolds manually
 
-1. Log in to Reynolds normally. The app does not automate credentials, MFA, or permissions.
-2. Navigate to **Search Customers and Vehicles** and stay on that screen.
-3. Confirm the upper-left indicator contains `(SVC - No Appointment Read) - ERA - IGNITE - 01/01`.
-4. Keep the Search Criteria area, `VIN` field, **Search (F5)**, customer results grid, and **Phone** header visible.
-5. Return to the Reynolds tab. Starting **Test One VIN** connects automatically; **Connect Now Automatically** is available as an optional preflight check.
+1. Log in to Reynolds normally. Credentials, MFA, and access permissions are never automated.
+2. Navigate to **Search Customers and Vehicles** and keep that screen visible.
+3. Confirm the visible connection identity contains `(SVC - No Appointment Read) - ERA - IGNITE - 01/01`.
+4. Keep the Search Criteria area, `VIN` field, **Search (F5)**, results grid, and **Phone** header visible.
+5. Choose **Connect Now Automatically**. The application raises and verifies the exact Reynolds window before locating anything.
+
+If Reynolds is delivered through an authorized remote or virtualized desktop on the Mac, its complete customer-search page must remain visible inside one stable macOS window. The application does not cross from macOS into a separate physical Windows computer.
 
 ## Automatic screen detection
 
-There is no point-by-point calibration. When the Reynolds tab opens or a run starts, the application brings the authorized ERA-IGNITE window forward briefly and locally identifies:
+There is no point calibration. macOS Accessibility information is preferred. If Reynolds exposes only a rendered remote screen, local OCR anchors locate the VIN field and Phone region visually. Missing or ambiguous anchors pause the workflow without sending a VIN.
 
-- The ERA-IGNITE connection indicator
-- **Search Customers and Vehicles**
-- The `VIN` label and adjacent input field
-- The customer results grid
-- The `Phone` header and the narrow data area ending before `Type`
-
-Windows accessibility information is preferred. If Reynolds does not expose the input as an accessible control, local OCR screen anchors locate it visually. Nothing is clicked during detection. If any required anchor is missing or ambiguous, the application pauses without sending a VIN. If the Reynolds window size or display scaling changes during a run, pause and choose **Reconnect Automatically**.
+Changing the Reynolds window size, moving it between displays with different scaling, minimizing it, or covering it during a run can trigger a safe pause. Reopen the complete page and choose **Connect Now Automatically** again.
 
 ## Prepare the workbook
 
-The selected worksheet must contain `VIN` and `PHONE NUMBER`. Headers are matched case-insensitively after whitespace normalization and may appear within the first 25 rows. Recall columns are not required.
+The worksheet must contain `VIN` and `PHONE NUMBER`. Headers are matched case-insensitively after whitespace normalization and may appear within the first 25 rows. Close the workbook before starting.
 
-Close the workbook in Excel before starting. The application creates a timestamped `-phone-results-...xlsx` copy, a separate `-phone-audit-...csv`, and a private Reynolds journal. It never changes the original file. Existing phone cells are preserved unless **Allow overwrite** is explicitly selected.
+The application creates a timestamped `-phone-results-...xlsx` copy, a separate audit report, and a private journal. It never changes the original. Existing phone cells remain untouched unless overwrite is explicitly enabled.
 
 ## Run safely
 
-1. Select the `.xlsx` workbook and confirm the worksheet/mapping.
-2. Choose an output folder.
-3. Begin with **Test One VIN**, then **Test First Five**.
-4. Use **Start Full Run** only after those controlled tests are satisfactory.
+Begin with **Test One VIN**, followed by **Test First Five**. Do not use the mouse or keyboard while Reynolds automation is active.
 
-Do not use the mouse or keyboard while a run is active. Normal per-VIN input is limited to focusing the automatically located VIN box, selecting/replacing the VIN, visually verifying it, and sending F5 exactly once. No input is sent while the result is classified. The result row and Phone cell are never clicked.
+Normal input is limited to focusing the automatically verified VIN field, Command+A, entering the locked VIN, verifying the displayed VIN, and sending F5 once. The result row and Phone cell are never clicked. One exceptional second F5 is allowed only after the existing stale-result and timeout safeguards qualify it; a third activation is impossible.
 
-## Result meanings
+## Results and recovery
 
-- **FOUND_PHONE** — two local passes agreed on one complete number; it was written as text.
-- **MULTIPLE_RESULTS** — the first confidently validated phone in visual row order was used and audited.
-- **NO_RECORD** — the exact stable no-record message appeared; the cell stays blank and Search is not repeated.
-- **FOUND_NO_PHONE** — a stable result existed but Phone was blank; the cell stays blank.
-- **PHONE_UNREADABLE / PHONE_AMBIGUOUS** — confidence was low or passes disagreed; nothing is written and the job pauses.
-- **SYNC_ERROR** — the locked workbook row/VIN changed; nothing is written.
+- **FOUND_PHONE**: two local recognition passes agreed on one complete number.
+- **NO_RECORD**: the stable no-record message was confirmed; the phone cell remains blank.
+- **FOUND_NO_PHONE**: a stable result existed but its Phone area was blank.
+- **MULTIPLE_RESULTS**: the first confidently validated phone in visual row order was used and audited.
+- **PHONE_UNREADABLE / PHONE_AMBIGUOUS**: nothing was written and the run paused.
+- **SYNC_ERROR**: the protected workbook row/VIN no longer matched, so nothing was written.
 
-The normal Search count is one. One exceptional second F5 is allowed only when the first action appears not to have registered, the result never changed, the same VIN is still visible, no result/no-record state appeared, and the timeout expired. A third Search is impossible.
-
-## Pause, resume, stop, and recovery
-
-- **Pause** reaches a safe saved point before the next VIN.
-- **Resume** reconnects and continues remaining rows without repeating a completed/no-record search.
-- **Stop Safely** prevents another VIN from starting, saves the journal, closes the helper, and leaves Reynolds on its screen.
-- After interruption, Resume records an interrupted active VIN for review without automatically repeating Search. Completed rows remain protected.
-
-If Excel locks the output, close it and resume. Do not use a blank phone cell as proof of completion; use the journal/audit state.
-
-## Privacy
-
-All capture and OCR stay local. Logs contain masked VINs/phones and never store names, addresses, emails, credentials, cookies, or full Reynolds screenshots. The complete phone belongs only in the protected output workbook.
+Pause, Resume, Stop Safely, interruption recovery, workbook row verification, atomic saving, overwrite protection, and private audit behavior are unchanged from the Windows application.

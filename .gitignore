@@ -3,6 +3,8 @@ node_modules/
 .vite/
 out/
 builder-out/
+.macos-helper-build/
+assets/macos-helper/NHTSA Recall Assistant Screen Helper
 scripts/.smoke-build/
 scripts/.ford-smoke-build/
 coverage/

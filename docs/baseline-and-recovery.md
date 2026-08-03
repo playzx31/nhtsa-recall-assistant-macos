@@ -50,3 +50,16 @@ The original twelve-point Reynolds calibration build was committed and protected
 - Rollback installer: `outputs/NHTSA Recall Assistant Quick Launch Setup v1.3.0.exe`
 
 This tag is local and has not been published. It provides an exact source rollback if automatic Reynolds discovery needs to be compared with or reverted to the manual-calibration build.
+
+## Windows baseline before the separate macOS port
+
+The complete working Windows application was protected before any macOS-specific file was changed.
+
+- Windows baseline version: `1.3.9`
+- Windows baseline commit: `b7bf5a6`
+- Protected branch: `baseline/windows-v1.3.9`
+- Annotated tag: `windows-baseline-v1.3.9`
+- macOS working directory: `work/nhtsa-recall-assistant-macos`
+- macOS development branch: `agent/macos-v140`
+
+The original `work/nhtsa-recall-assistant` working tree remains the Windows project. Do not merge macOS native-helper or packaging changes into it. If the Mac port fails, the Windows branch and annotated tag can be checked out in a separate worktree without overwriting either application.

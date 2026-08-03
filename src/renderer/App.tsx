@@ -125,7 +125,7 @@ export function App() {
       <header className="app-header">
         <div className="brand">
           <div className="brand-mark"><SearchCheck size={22} /></div>
-          <div><strong>NHTSA Recall Assistant {version && <span className="version-badge">v{version}</span>}</strong><span>{activeArea === "recall" ? "Verified VIN workflow" : activeArea === "inventory" ? "Dealer inventory collection" : "Authorized Reynolds phone workflow"}</span></div>
+          <div><strong>NHTSA Recall Assistant for Mac {version && <span className="version-badge">v{version}</span>}</strong><span>{activeArea === "recall" ? "Verified VIN workflow" : activeArea === "inventory" ? "Dealer inventory collection" : "Authorized Reynolds phone workflow"}</span></div>
         </div>
         {activeArea === "recall" ? <div className="header-state">
           <span className={`status-light ${running ? "active" : snapshot.status === "completed" ? "complete" : ""}`} />

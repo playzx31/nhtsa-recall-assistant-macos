@@ -24,7 +24,7 @@ const layout = {
 };
 
 describe("automatic Reynolds screen discovery", () => {
-  it("uses a nearby Windows accessibility Edit control without any point calibration", () => {
+  it("uses a nearby macOS Accessibility text field without any point calibration", () => {
     const profile = discoverReynoldsScreen({
       windowTitle: "(SVC - No Appointment Read) - ERA - IGNITE - 01/01",
       clientWidth: 1400, clientHeight: 900, dpi: 120, layout,

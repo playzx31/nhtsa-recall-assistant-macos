@@ -125,7 +125,7 @@ export class ReynoldsJobEngine {
   private snapshotValue: ReynoldsJobSnapshot = {
     status: "idle", workflowState: "IDLE", updatedAt: new Date().toISOString(), searchTriggerCount: 0,
     ocrStatus: "idle", counts: { ...EMPTY_COUNTS }, logs: [], canResume: false,
-    connection: { supported: process.platform === "win32", connected: false, message: process.platform === "win32" ? "Open Reynolds on Search Customers and Vehicles. Connection is automatic." : "Reynolds Phone Lookup requires Windows." },
+    connection: { supported: process.platform === "darwin", connected: false, message: process.platform === "darwin" ? "Open Reynolds on Search Customers and Vehicles. Connection is automatic." : "This edition of Reynolds Phone Lookup requires macOS." },
   };
 
   constructor(private readonly dependencies: EngineDependencies) {}
@@ -172,7 +172,6 @@ export class ReynoldsJobEngine {
 
   async start(request: StartReynoldsJobRequest): Promise<ReynoldsJobSnapshot> {
     if (this.running || this.snapshotValue.status === "running") throw new Error("A Reynolds job is already running.");
-    if (process.platform !== "win32") throw new Error("Reynolds Phone Lookup requires Windows.");
     const profile = await this.connectAutomatically(true);
     const settings = this.settingsValue ?? await this.dependencies.settings.load();
     const connection = this.snapshotValue.connection;
@@ -487,7 +486,7 @@ export class ReynoldsJobEngine {
         connected: true,
         layoutReady: true,
         locator: profile.vinLocator,
-        message: `Connected automatically. VIN and Phone areas found using ${profile.vinLocator === "accessibility" ? "Windows accessibility" : "visual screen anchors"}.`,
+        message: `Connected automatically. VIN and Phone areas found using ${profile.vinLocator === "accessibility" ? "macOS Accessibility" : "visual screen anchors"}.`,
       };
       this.snapshotValue.ocrStatus = "verified";
       this.emit();

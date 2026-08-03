@@ -10,7 +10,7 @@ const DEFAULT_SETTINGS: ReynoldsSettings = {
 const EMPTY_SNAPSHOT: ReynoldsJobSnapshot = {
   status: "idle", workflowState: "IDLE", updatedAt: new Date().toISOString(), searchTriggerCount: 0, ocrStatus: "idle",
   counts: { totalRows: 0, eligible: 0, processed: 0, phonesFound: 0, noRecords: 0, foundWithoutPhone: 0, multipleResults: 0, skippedExisting: 0, blankVins: 0, invalidVins: 0, needsReview: 0, errors: 0, remaining: 0 },
-  logs: [], canResume: false, connection: { supported: navigator.userAgent.includes("Windows"), connected: false, message: "Open Reynolds on Search Customers and Vehicles. Connection is automatic." },
+  logs: [], canResume: false, connection: { supported: navigator.userAgent.includes("Mac"), connected: false, message: "Open Reynolds on Search Customers and Vehicles. Connection is automatic." },
 };
 
 function parentDirectory(value: string): string { return value.replace(/[\\/][^\\/]+$/, ""); }
@@ -70,7 +70,7 @@ export function ReynoldsPhoneLookupView() {
   }
 
   return <main className="reynolds-dashboard">
-    {!snapshot.connection.supported && <div className="reynolds-windows-only"><AlertTriangle size={20} /><div><strong>Windows is required</strong><span>Reynolds Phone Lookup interacts with an existing Windows ERA-IGNITE session. Recall Tester and Inventory Scraper are unaffected.</span></div></div>}
+    {!snapshot.connection.supported && <div className="reynolds-windows-only"><AlertTriangle size={20} /><div><strong>macOS is required</strong><span>This separate edition interacts with an existing Reynolds ERA-IGNITE window on a Mac. Recall Tester and Inventory Scraper are unaffected.</span></div></div>}
     {message && <div className="inline-message reynolds-message"><Info size={16} /><span>{message}</span><button onClick={() => setMessage("")}>Dismiss</button></div>}
     {snapshot.attentionMessage && <div className="reynolds-attention"><AlertTriangle size={19} /><div><strong>Reynolds needs attention</strong><span>{snapshot.attentionMessage}</span></div>{snapshot.canResume && <button className="button warning" disabled={busy} onClick={() => void perform(() => window.reynoldsLookup.resume(), setSnapshot)}><Play size={14} /> Resume remaining rows</button>}</div>}
 
@@ -79,7 +79,7 @@ export function ReynoldsPhoneLookupView() {
       <div className="reynolds-panel-body">
         <div className={`reynolds-connection ${snapshot.connection.connected ? "connected" : ""}`}><div className="reynolds-connection-icon">{snapshot.connection.connected ? <CheckCircle2 size={20} /> : <Link2 size={20} />}</div><div><strong>{snapshot.connection.connected ? "ERA-IGNITE window found" : "Waiting for Reynolds"}</strong><span>{snapshot.connection.message}</span>{snapshot.connection.windowTitle && <small>{snapshot.connection.windowTitle}</small>}</div></div>
         <div className="reynolds-action-row"><button className="button secondary" disabled={busy || active || !snapshot.connection.supported} onClick={() => void perform(() => window.reynoldsLookup.testConnection(), (connection) => setSnapshot((current) => ({ ...current, connection })))}><Link2 size={14} /> Connect Now Automatically</button></div>
-        <div className={`reynolds-auto-detection ${snapshot.connection.layoutReady ? "ready" : ""}`}><Target size={17} /><div><strong>{snapshot.connection.layoutReady ? "VIN field and Phone column located" : "No point calibration required"}</strong><span>The app finds the page, VIN input, results grid, and Phone column itself. It checks them again before every run.</span></div>{snapshot.connection.locator && <small>{snapshot.connection.locator === "accessibility" ? "Windows accessibility" : "Local visual anchors"}</small>}</div>
+        <div className={`reynolds-auto-detection ${snapshot.connection.layoutReady ? "ready" : ""}`}><Target size={17} /><div><strong>{snapshot.connection.layoutReady ? "VIN field and Phone column located" : "No point calibration required"}</strong><span>The app finds the page, VIN input, results grid, and Phone column itself. It checks them again before every run.</span></div>{snapshot.connection.locator && <small>{snapshot.connection.locator === "accessibility" ? "macOS Accessibility" : "Local visual anchors"}</small>}</div>
       </div>
     </section>
 

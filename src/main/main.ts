@@ -96,7 +96,7 @@ function emitSnapshot(snapshot: JobSnapshot): void {
 
 function createWindow(): BrowserWindow {
   const window = new BrowserWindow({
-    title: `NHTSA Recall Assistant v${app.getVersion()}`,
+    title: `NHTSA Recall Assistant for Mac v${app.getVersion()}`,
     width: 1440,
     height: 920,
     minWidth: 1080,

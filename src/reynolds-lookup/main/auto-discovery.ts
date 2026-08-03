@@ -210,7 +210,7 @@ export function discoverReynoldsScreen(input: DiscoveryInput): ReynoldsScreenPro
   const connectionStart = usableWords.find((word) => normalize(word.text) === "svc");
   const connectionWords = phrase(usableWords, ["svc", "no", "appointment", "read", "era", "ignite", "01", "01"]);
   const connectionLine = connectionStart ? (connectionWords.length ? connectionWords : usableWords.filter((word) => Math.abs(centerY(word.rect) - centerY(connectionStart.rect)) < 22)) : [];
-  // ERA-IGNITE mirrors the connection identity in its native Windows title. On
+  // ERA-IGNITE mirrors the connection identity in its native macOS window title. On
   // compact layouts the tiny in-client banner can disappear from OCR entirely.
   const connectionRegion = connectionLine.length ? union(connectionLine, width, height, 8) : { x: 0, y: 0, width: Math.min(width, 500), height: Math.min(height, 40) };
   const pageTitleRegion = union(titleWords, width, height, 8);

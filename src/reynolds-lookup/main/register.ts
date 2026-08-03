@@ -1,5 +1,5 @@
 import path from "node:path";
-import { dialog, ipcMain, shell, type BrowserWindow } from "electron";
+import { app, dialog, ipcMain, shell, type BrowserWindow } from "electron";
 import type { PhoneAnalysis } from "../shared/phone";
 import type { ReynoldsLayoutRecognition } from "./auto-discovery";
 import type { ReynoldsSettings, StartReynoldsJobRequest } from "../shared/contracts";
@@ -22,7 +22,7 @@ interface RegisterOptions {
 }
 
 class UnsupportedOcr implements ReynoldsOcrEngine {
-  private error(): never { throw new Error("Local Reynolds screen recognition requires Windows."); }
+  private error(): never { throw new Error("Local Reynolds screen recognition requires macOS."); }
   recognizeText(): Promise<{ text: string; confidence: number }> { return Promise.reject(this.error()); }
   recognizeLayout(): Promise<ReynoldsLayoutRecognition> { return Promise.reject(this.error()); }
   recognizeVin(): Promise<{ text: string; confidence: number }> { return Promise.reject(this.error()); }
@@ -36,9 +36,9 @@ export async function registerReynoldsLookupModule(options: RegisterOptions): Pr
   const workbook = new ReynoldsWorkbookService();
   let driver: ReynoldsScreenDriver;
   let ocr: ReynoldsOcrEngine;
-  if (process.platform === "win32") {
-    const [{ GuardedReynoldsScreenDriver }, { LocalReynoldsOcr }] = await Promise.all([import("./screen-driver"), import("./ocr")]);
-    driver = new GuardedReynoldsScreenDriver();
+  if (process.platform === "darwin") {
+    const [{ GuardedMacReynoldsScreenDriver, macHelperPath }, { LocalReynoldsOcr }] = await Promise.all([import("./screen-driver"), import("./ocr")]);
+    driver = new GuardedMacReynoldsScreenDriver(macHelperPath(app.isPackaged, process.resourcesPath, app.getAppPath()));
     ocr = new LocalReynoldsOcr(path.join(root, "ocr-cache"));
   } else {
     const { UnsupportedReynoldsScreenDriver } = await import("./screen-driver");
@@ -88,7 +88,7 @@ export async function registerReynoldsLookupModule(options: RegisterOptions): Pr
 
   return {
     runSyntheticOcrSmoke: async (outputPath: string) => {
-      if (process.platform !== "win32") throw new Error("The packaged OCR smoke test requires Windows.");
+      if (process.platform !== "darwin") throw new Error("The packaged OCR smoke test requires macOS.");
       const { BrowserWindow } = await import("electron");
       const { promises: fs } = await import("node:fs");
       const smokeWindow = new BrowserWindow({ show: false, width: 1000, height: 180, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });

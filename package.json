@@ -1,8 +1,8 @@
 {
   "name": "nhtsa-recall-assistant",
-  "productName": "NHTSA Recall Assistant",
-  "version": "1.3.9",
-  "description": "Safe, isolated NHTSA/Ford recall, inventory, and authorized Reynolds phone workflows for dealership workbooks.",
+  "productName": "NHTSA Recall Assistant for Mac",
+  "version": "1.3.9-mac.1",
+  "description": "macOS edition of the safe, isolated NHTSA/Ford recall, inventory, and authorized Reynolds phone workflows.",
   "main": ".vite/build/main.js",
   "author": "Local dealership tooling",
   "license": "UNLICENSED",
@@ -13,13 +13,14 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "sample:inventory": "node scripts/create-inventory-sample.mjs",
-    "package": "electron-forge package",
-    "package:mac:arm64": "electron-forge package --platform=darwin --arch=arm64",
-    "package:mac:x64": "electron-forge package --platform=darwin --arch=x64",
-    "make": "electron-forge make",
-    "dist:win": "electron-builder --win nsis portable --prepackaged \"out/NHTSA Recall Assistant-win32-x64\"",
-    "dist:mac:arm64": "electron-builder --mac dmg zip --arm64 --prepackaged \"out/NHTSA Recall Assistant-darwin-arm64\"",
-    "dist:mac:x64": "electron-builder --mac dmg zip --x64 --prepackaged \"out/NHTSA Recall Assistant-darwin-x64\""
+    "build:mac-helper": "node scripts/build-macos-helper.mjs",
+    "test:mac": "npm run build:mac-helper && vitest run",
+    "package": "npm run build:mac-helper && electron-forge package",
+    "package:mac:arm64": "npm run build:mac-helper && electron-forge package --platform=darwin --arch=arm64",
+    "package:mac:x64": "npm run build:mac-helper && electron-forge package --platform=darwin --arch=x64",
+    "make": "npm run build:mac-helper && electron-forge make --platform=darwin",
+    "dist:mac:arm64": "electron-builder --mac dmg zip --arm64 --prepackaged \"out/NHTSA Recall Assistant for Mac-darwin-arm64\"",
+    "dist:mac:x64": "electron-builder --mac dmg zip --x64 --prepackaged \"out/NHTSA Recall Assistant for Mac-darwin-x64\""
   },
   "dependencies": {
     "@tesseract.js-data/eng": "1.0.0",
@@ -34,7 +35,6 @@
   },
   "devDependencies": {
     "@electron-forge/cli": "7.11.2",
-    "@electron-forge/maker-squirrel": "7.11.2",
     "@electron-forge/maker-zip": "7.11.2",
     "@electron-forge/plugin-auto-unpack-natives": "7.11.2",
     "@electron-forge/plugin-fuses": "7.11.2",
@@ -54,31 +54,20 @@
     "vitest": "4.1.10"
   },
   "build": {
-    "appId": "com.local.nhtsa-recall-assistant",
-    "productName": "NHTSA Recall Assistant",
+    "appId": "com.local.nhtsa-recall-assistant.macos",
+    "productName": "NHTSA Recall Assistant for Mac",
     "directories": {
       "output": "builder-out"
-    },
-    "win": {
-      "icon": "assets/app-icon.ico"
     },
     "mac": {
       "category": "public.app-category.business",
       "icon": "assets/app-icon.icns",
-      "artifactName": "NHTSA-Recall-Assistant-${version}-${arch}.${ext}"
-    },
-    "nsis": {
-      "artifactName": "NHTSA-Recall-Assistant-Setup-${version}-${arch}.${ext}",
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "NHTSA Recall Assistant",
-      "runAfterFinish": false
-    },
-    "portable": {
-      "artifactName": "NHTSA-Recall-Assistant-Portable-${version}-${arch}.${ext}"
+      "artifactName": "NHTSA-Recall-Assistant-for-Mac-${version}-${arch}.${ext}",
+      "hardenedRuntime": false,
+      "extendInfo": {
+        "NSAccessibilityUsageDescription": "NHTSA Recall Assistant uses Accessibility only to enter authorized VIN searches in the Reynolds window you opened.",
+        "NSScreenCaptureUsageDescription": "NHTSA Recall Assistant reads the visible Reynolds VIN and Phone areas locally so it can verify each protected lookup."
+      }
     }
   }
 }

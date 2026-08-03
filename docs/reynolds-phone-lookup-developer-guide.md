@@ -1,45 +1,42 @@
-# Reynolds Phone Lookup developer guide
+# Reynolds Phone Lookup for Mac developer guide
 
 ## Isolation boundary
 
-The module lives under `src/reynolds-lookup/` with its own contracts, strict Zod schemas, preload API, `reynolds:` IPC prefix, renderer state, settings, journal, workbook service, automatic screen discovery, state machine, and OCR service. Its renderer API is `window.reynoldsLookup`; it does not extend the recall or inventory APIs.
+The module remains under `src/reynolds-lookup/` with its own contracts, strict schemas, preload API, `reynolds:` IPC prefix, renderer state, settings, journal, workbook service, automatic discovery, state machine, and offline OCR. Recall Tester and Inventory Scraper do not depend on the Reynolds module.
 
-User data is stored under `<Electron userData>/reynolds-phone-lookup/`. Windows automation/OCR modules are dynamically imported during Reynolds registration, and the OCR worker remains unloaded until recognition is requested. Existing Recall Tester and Inventory Scraper engines are not Reynolds dependencies.
+The Windows project is a separate working tree and branch. The exact Windows source before this port is protected by `baseline/windows-v1.3.9` and `windows-baseline-v1.3.9` in the original repository.
 
-## State and transaction safety
+## Guarded macOS input
 
-`shared/state-machine.ts` defines explicit transitions. A phone write is reachable only through `VERIFY_WORKBOOK_ROW -> WRITE_PHONE -> SAVE`. `NO_RECORD` and `FOUND_NO_PHONE` cannot transition to `RETRY_SEARCH`.
+`main/screen-driver.ts` remains the only input path. It talks over a narrow JSON-line protocol to the bundled Swift helper source at `assets/macos-helper/ReynoldsScreenHelper.swift`. The helper supports only permission checks, window enumeration/focus, bounded capture, Accessibility metadata/value reads, the verified VIN click, Command+A, short text entry, and F5. It has no general shell, filesystem, network, credential, or customer-record API.
 
-Each transaction locks job/transaction IDs, output, worksheet, row, normalized VIN, Search count, previous-result fingerprint, automatically discovered screen-profile identity, and workflow state. The next record starts only after the current terminal state and durable journal/audit save.
+The same action budget prohibits result, Phone, and arbitrary clicks. After F5, passive mode blocks VIN input until classification. The exact CGWindow identifier must be foreground before every permitted action.
 
-## Guarded input and action budget
+## Permissions and local recognition
 
-`main/screen-driver.ts` is the only input path. Its hidden Windows PowerShell child has a narrow JSON-line protocol in `native-helper-script.ts`. The driver exposes VIN replacement and F5, not arbitrary clicks. Result, Phone, and other targets fail the action-budget guard. After F5, passive mode blocks VIN input until classification. Foreground handle and target bounds are checked before permitted input.
+macOS requires user-approved Accessibility and Screen Recording access. The helper prompts through the operating system and refuses capture/input until both permissions are available. The app does not weaken, bypass, or pre-authorize these controls.
 
-Normal Search budget is one. A strictly qualified exceptional retry raises the absolute maximum to two. The planned count is persisted before dispatch so a crash cannot create an untracked duplicate.
+The helper enumerates visible Core Graphics windows and augments them with Accessibility titles and controls when available. It normalizes Retina captures to window-point dimensions so the existing client-relative screen profile, OCR geometry, scaling checks, and stale-result fingerprinting remain unchanged. Remote-rendered Reynolds screens fall back to local OCR.
 
-## Automatic discovery, capture, and DPI
+## Preserved state and workbook safety
 
-The helper requests per-monitor-v2 DPI awareness, enumerates visible windows, and returns client origin, size, title, handle, and DPI. It also reads Windows UI Automation metadata when Reynolds exposes it. `main/auto-discovery.ts` combines that metadata with local OCR word boxes to verify the ERA-IGNITE indicator and page title, locate the VIN label/field, distinguish the customer-grid `Phone` header from Search Criteria `Phone#`, and bound the phone-only crop before the adjacent `Type` column.
+All state-machine transitions, locked row/VIN identity, one-search budget, exceptional retry qualification, passive result classification, phone validation, row reverification, atomic Excel save, journal resume, and sanitized audit behavior are inherited without classification changes.
 
-The generated client-relative screen profile is replaced automatically on every connection/run; no user points are stored. A standard accessible Edit control is preferred. The visual-anchor fallback focuses a conservative area immediately to the right of the verified VIN label, and the VIN must still be read back exactly before F5 is allowed. The driver rejects window-size changes above two percent, DPI changes above two units, out-of-bounds regions, and focus points outside the verified VIN region.
+## Building
 
-Capture uses `Graphics.CopyFromScreen` for only the requested region and returns PNG bytes over the local pipe. Normal work stores no screenshots.
+`scripts/build-macos-helper.mjs` compiles arm64 and x86_64 Swift executables with the installed Apple SDK and combines them into one universal helper. Forge copies the helper into the application Resources directory. Electron Builder produces unsigned DMG and ZIP artifacts for each app architecture.
 
-## Offline OCR
+On macOS:
 
-`main/ocr.ts` uses pinned `tesseract.js` and bundled English trained data. Model, worker, and core paths resolve from `app.asar.unpacked`; no network is used. The worker is reused and terminated at shutdown.
+```sh
+npm install
+npm run build:mac-helper
+npm run typecheck
+npm test
+npm run package:mac:arm64
+npm run dist:mac:arm64
+```
 
-VIN recognition uses a VIN whitelist. Phone recognition uses two page-segmentation modes and a restricted character set. Both passes must agree on the same complete ten-digit number above the threshold. Type markers/punctuation are normalized; unreadable digits are not guessed.
+Use `:x64` on Intel. The CI workflow performs both architecture builds, verifies the universal helper exists and is executable, cold-launches Recall Tester, Inventory Scraper, and Reynolds Phone Lookup, and publishes release assets for version tags.
 
-## Stale-result and workbook safety
-
-Before F5 the results crop is hashed. A result requires a changed fingerprint, consecutive stable captures, recognized Phone header, and no loading state. The exact no-record message is handled separately. A changed-but-unstable result pauses; an unchanged result can reach the single exceptional retry only after VIN/page reverification.
-
-`main/workbook.ts` redetects rich-text/case-insensitive headers, copies the source, and writes only the mapped `PHONE NUMBER` cell. Before writing it reopens the output and rechecks the locked VIN. The phone is a string and cell style is preserved. `.writing`/`.backup` files provide atomic recovery. Sanitized audits never contain complete phones or customer identity.
-
-## Packaging and tests
-
-Forge includes/unpacks Tesseract, OCR core, English data, and worker dependencies. The Windows helper uses built-in PowerShell with no visible console or separate runtime installation.
-
-Run `npm.cmd test`, `npm.cmd run typecheck`, `npm.cmd run package`, then `npm.cmd run dist:win`. Synthetic fixtures belong under `tests/reynolds-lookup/`; never commit real customer pixels/data. Live verification must occur on an authorized Reynolds workstation and must not be claimed from synthetic tests.
+Synthetic tests and a packaged cold launch do not prove compatibility with a live Reynolds deployment. Final acceptance requires **Test One VIN** and **Test First Five** on an authorized Mac while the actual Search Customers and Vehicles window is visible. Never commit real customer screenshots or data.

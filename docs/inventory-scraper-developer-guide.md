@@ -67,15 +67,6 @@ Fixtures must use invented dealership names and public-shaped data, contain no c
 
 ## Regression checks
 
-On Windows:
-
-```powershell
-npm.cmd run typecheck
-npm.cmd test
-npm.cmd run package
-npm.cmd run dist:win
-```
-
 On macOS:
 
 ```bash
