@@ -131,8 +131,10 @@ func window(_ handle: CGWindowID) -> WindowRecord? {
 func activeWindowHandle() -> CGWindowID {
     guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return 0 }
     let application = AXUIElementCreateApplication(pid)
-    if let focused = axValue(application, kAXFocusedWindowAttribute as CFString) as? AXUIElement,
-       let focusedFrame = axFrame(focused) {
+    if let focusedRaw = axValue(application, kAXFocusedWindowAttribute as CFString),
+       CFGetTypeID(focusedRaw) == AXUIElementGetTypeID() {
+        let focused = unsafeBitCast(focusedRaw, to: AXUIElement.self)
+        guard let focusedFrame = axFrame(focused) else { return visibleWindows().first(where: { $0.ownerPID == pid })?.handle ?? 0 }
         let title = axString(focused, kAXTitleAttribute as CFString)
         if let exact = visibleWindows().first(where: {
             $0.ownerPID == pid && abs($0.bounds.origin.x - focusedFrame.origin.x) < 4
@@ -182,9 +184,9 @@ func normalizedPNG(x: Int, y: Int, width: Int, height: Int) throws -> String {
 
 func genericControlType(_ role: String) -> String {
     switch role {
-    case kAXTextFieldRole as String, kAXTextAreaRole as String, kAXComboBoxRole as String: return "ControlType.Edit"
-    case kAXButtonRole as String: return "ControlType.Button"
-    case kAXTableRole as String, kAXOutlineRole as String: return "ControlType.Table"
+    case kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole: return "ControlType.Edit"
+    case kAXButtonRole: return "ControlType.Button"
+    case kAXTableRole, kAXOutlineRole: return "ControlType.Table"
     default: return role
     }
 }
@@ -210,7 +212,7 @@ func automationElements(for record: WindowRecord) -> [[String: Any]] {
                 "controlType": genericControlType(role),
                 "className": [role, axString(element, kAXSubroleAttribute as CFString)].filter { !$0.isEmpty }.joined(separator: "."),
                 "enabled": axBool(element, kAXEnabledAttribute as CFString, fallback: true),
-                "keyboardFocusable": role == kAXTextFieldRole as String || role == kAXTextAreaRole as String || role == kAXComboBoxRole as String,
+                "keyboardFocusable": role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole,
                 "x": Int(frame.origin.x.rounded()), "y": Int(frame.origin.y.rounded()),
                 "width": Int(frame.width.rounded()), "height": Int(frame.height.rounded()),
             ])
