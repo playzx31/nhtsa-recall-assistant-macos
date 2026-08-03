@@ -158,6 +158,10 @@ export class JobEngine {
 
   async resume(): Promise<JobSnapshot> {
     if (!this.journal || !["paused", "needs-attention", "stopping"].includes(this.journal.status)) return this.snapshot();
+    // A safety pause can become visible just before the previous loop finishes its
+    // journal write. Let that loop fully release ownership before a resume starts.
+    // Otherwise a fast Resume click can be lost because runLoop is still marked busy.
+    await this.waitForLoopToSettle();
     this.pauseRequested = false;
     this.stopRequested = false;
     this.attentionMessage = "";
@@ -184,6 +188,16 @@ export class JobEngine {
     this.emit();
     void this.runLoop();
     return this.snapshot();
+  }
+
+  private async waitForLoopToSettle(): Promise<void> {
+    const deadline = Date.now() + 60_000;
+    while (this.runningLoop && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    if (this.runningLoop) {
+      throw new Error("The current VIN is still finishing its safe pause. Wait a moment, then choose Resume again.");
+    }
   }
 
   async retryErrors(): Promise<JobSnapshot> {
